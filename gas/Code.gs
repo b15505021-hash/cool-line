@@ -202,13 +202,17 @@ function sendDailyMorningBriefing() {
     return;
   }
 
+  const hourNum = Number(Utilities.formatDate(now, 'Asia/Taipei', 'H'));
+  const greetIcon = hourNum >= 5 && hourNum < 11 ? '☀️' : hourNum >= 11 && hourNum < 18 ? '🌤️' : '🌙';
+  const greetWord = hourNum >= 5 && hourNum < 11 ? '早安' : hourNum >= 11 && hourNum < 18 ? '午安' : '晚安';
+
   let msgText = '';
   const sections = [];
   if (dueToday.length > 0) {
     const hasExam = dueToday.some((t) => t.category === 'exam');
     const header = hasExam
-      ? `❗❗❗ 早安緊急提醒：今天（${todayLabel}）有 ${dueToday.length} 項截止（含考試）❗❗❗`
-      : `☀️ 早安！今天（${todayLabel}）有 ${dueToday.length} 項截止任務：`;
+      ? `❗❗❗ ${greetWord}緊急提醒：今天（${todayLabel}）有 ${dueToday.length} 項截止（含考試）❗❗❗`
+      : `${greetIcon} ${greetWord}！今天（${todayLabel}）有 ${dueToday.length} 項截止任務：`;
     const lines = dueToday.map((t, idx) => {
       const timeOnly = Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm');
       return `${idx + 1}. [${getCategoryBadge_(t.category)}] ${t.title}\n   ⏰ 今日 ${timeOnly} 截止`;

@@ -396,8 +396,15 @@ def main() -> int:
                     + ("─" * 18)
                 )
             elif due_today:
+                h = now_taipei.hour
+                if 5 <= h < 11:
+                    greet_icon, greet_word = "☀️", "早安"
+                elif 11 <= h < 18:
+                    greet_icon, greet_word = "🌤️", "午安"
+                else:
+                    greet_icon, greet_word = "🌙", "晚安"
                 header = (
-                    f"☀️【早安死線提醒（{today_label}）】\n"
+                    f"{greet_icon}【{greet_word}死線提醒（{today_label}）】\n"
                     f"今日共有 {len(due_today)} 項未繳交作業{extra_suffix}：\n"
                     + ("─" * 18)
                 )
