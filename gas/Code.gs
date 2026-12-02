@@ -799,7 +799,12 @@ function buildChecklistBubble_(tasks, filter, customTitle) {
 
   const pendingList = filtered.filter((t) => !t.done);
   const doneList = filtered.filter((t) => t.done);
-  const displayItems = pendingList.concat(doneList).slice(0, 6);
+  const now = new Date();
+  const sevenDaysEndMs = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 8).getTime() - 1;
+  const urgent7DaysCount = pendingList.filter((t) => t.dueMs && t.dueMs <= sevenDaysEndMs).length;
+  // 確保 7 天內截止的所有未完成項目 100% 全部顯示（至少顯示 8 筆）
+  const maxShow = Math.max(8, urgent7DaysCount);
+  const displayItems = pendingList.concat(doneList).slice(0, maxShow);
 
   const headerMap = {
     all: { title: customTitle || '📋 全部待辦（點標題開 COOL 👉）', bg: customTitle ? '#4338CA' : '#1E3A8A' },
