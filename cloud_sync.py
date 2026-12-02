@@ -15,6 +15,11 @@ import line_service
 import rich_menu
 import scraper
 
+try:
+    import webwork_scraper
+except ImportError:
+    webwork_scraper = None  # type: ignore[assignment]
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -201,6 +206,9 @@ def fetch_unsubmitted_tasks() -> tuple[list[dict[str, Any]], list[dict[str, Any]
                         "course_name": cname,
                     }
                 )
+
+    if webwork_scraper is not None:
+        unsubmitted.extend(webwork_scraper.fetch_unsubmitted_webwork_tasks())
 
     unsubmitted.sort(key=lambda x: x["dueMs"])
     recent_files = fetch_recent_files(courses, hours=16)
