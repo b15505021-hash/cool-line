@@ -24,20 +24,17 @@ def _fallback_summary(subject: str, body: str) -> str:
 
 
 def summarize_announcement(subject: str, body: str) -> str:
-    """使用 gemini-2.5-flash 將課程公告濃縮為不超過 60 字的繁體中文重點。
+    """使用 gemini-3.5-flash-lite 將課程公告濃縮為不超過 50 字的繁體中文重點。
 
-    格式目標：「📌 重點摘要｜⏰ 截止/考試時間｜⚠️ 注意事項」
-    若未設定 GEMINI_API_KEY 或呼叫失敗，自動降級為截取前 100 字純文字。
+    若未設定 GEMINI_API_KEY 或呼叫失敗，自動降級為截取前 50 字純文字。
     """
     if not config.GEMINI_API_KEY:
         logger.warning("未設定 GEMINI_API_KEY，改用純文字降級摘要。")
         return _fallback_summary(subject, body)
 
     prompt = (
-        "你是台大 NTU COOL 課程助理。請將以下課程公告或通知信濃縮為「不超過 60 個繁體中文字」的精簡重點。\n"
-        "請嚴格依照此格式輸出單行內容：\n"
-        "📌 重點摘要｜⏰ 截止/考試時間｜⚠️ 注意事項\n"
-        "（若無時間或注意事項，該欄填「無」即可；請勿輸出多餘解釋或 Markdown 符號，總字數含符號請壓在 60 字以內。）\n\n"
+        "你是台大 NTU COOL 課程助理。請用「嚴格不超過 50 個繁體中文字（含標點）」講完這封通知的最重要重點。\n"
+        "嚴禁寒暄與廢話，直接一句話講完核心（時間/地點異動或需準備事項）。\n\n"
         f"主旨：{subject}\n"
         f"內文：{(body or '')[:2000]}"
     )
@@ -45,13 +42,13 @@ def summarize_announcement(subject: str, body: str) -> str:
     try:
         client = genai.Client(api_key=config.GEMINI_API_KEY)
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
         )
-        text = (response.text or "").strip()
+        text = re.sub(r"\s+", " ", (response.text or "").strip())
         if not text:
             return _fallback_summary(subject, body)
-        return re.sub(r"\s+", " ", text)
+        return text[:52] + "..." if len(text) > 55 else text
     except Exception as exc:
         logger.warning("Gemini 摘要失敗，改用降級機制：%s", exc)
         return _fallback_summary(subject, body)

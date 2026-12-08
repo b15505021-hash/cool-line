@@ -1272,19 +1272,18 @@ function extractCleanBody_(msg) {
 
 function summarizeWithGemini_(subject, body) {
   const rawPreview = (body || subject || '').trim();
-  const fallback = () => `📌 ${rawPreview.slice(0, 90)}${rawPreview.length > 90 ? '...' : ''}`;
+  const fallback = () => `📌 ${rawPreview.slice(0, 50)}${rawPreview.length > 50 ? '...' : ''}`;
   const geminiKey = getSecret_('GEMINI_API_KEY');
   if (!geminiKey || geminiKey.startsWith('請')) return fallback();
 
   const prompt =
-    '你是台大 NTU COOL 課程助理。請用「不超過 65 個繁體中文字」精簡摘要以下通知信重點。\n' +
+    '你是台大 NTU COOL 課程助理。請用「嚴格不超過 50 個繁體中文字（含標點）」講完這封通知的最重要重點。\n' +
     '規則：\n' +
-    '1. 只准根據原文中明確出現的資訊回答，嚴禁推測或編造。\n' +
-    '2. 直接輸出重點，有明確時間、地點或分數變動請寫出，沒提到的不要寫「無」。\n' +
-    '3. 語氣簡潔俐落，最多 2~3 個短句。\n\n' +
+    '1. 嚴禁寒暄、廢話、推測或編造，只講原文明確資訊。\n' +
+    '2. 直接一句話講完核心（如時間/地點異動、需繳交/準備事項或成績更新）。\n\n' +
     `主旨：${subject}\n內文：${(body || '').slice(0, 1800)}`;
 
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
   for (const model of models) {
     const url =
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=` +
@@ -1295,7 +1294,7 @@ function summarizeWithGemini_(subject, body) {
         contentType: 'application/json',
         payload: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 160 },
+          generationConfig: { temperature: 0.2, maxOutputTokens: 512 },
         }),
         muteHttpExceptions: true,
       });
@@ -1313,7 +1312,9 @@ function summarizeWithGemini_(subject, body) {
         data.candidates[0].content.parts[0] &&
         data.candidates[0].content.parts[0].text;
       if (text && text.trim()) {
-        return `🤖 ${text.replace(/\s+/g, ' ').trim()}`;
+        const cleaned = text.replace(/\s+/g, ' ').trim();
+        const capped = cleaned.length > 55 ? cleaned.slice(0, 52) + '...' : cleaned;
+        return `🤖 ${capped}`;
       }
     } catch (err) {
       Logger.log(`Gemini (${model}) 例外：${err}`);
