@@ -211,7 +211,8 @@ def fetch_unsubmitted_tasks() -> tuple[list[dict[str, Any]], list[dict[str, Any]
         unsubmitted.extend(webwork_scraper.fetch_unsubmitted_webwork_tasks())
 
     unsubmitted.sort(key=lambda x: x["dueMs"])
-    recent_files = fetch_recent_files(courses, hours=16)
+    # 講義／檔案上傳不發送通知，保留空清單維持回傳格式相容
+    recent_files: list[dict[str, Any]] = []
     return unsubmitted, recent_files
 
 
@@ -379,29 +380,22 @@ def main() -> int:
                 for t in due_in_two_days
             ]
         )
-        alerts.extend(recent_files[:5])
-
         if alerts and config.LINE_CHANNEL_ACCESS_TOKEN and config.LINE_USER_ID:
             has_exam_today = any(t["category"] == "exam" for t in due_today)
             extra_parts: list[str] = []
             if due_in_two_days:
                 extra_parts.append(f"{len(due_in_two_days)} 項 2 天後（{two_days_label}）截止")
-            if recent_files:
-                extra_parts.append(f"{len(recent_files)} 份新檔案")
             extra_suffix = f" ＋ {'、'.join(extra_parts)}" if extra_parts else ""
 
             if has_exam_today:
                 header = (
-                    "❗❗❗❗❗❗❗❗❗❗\n"
-                    f"🚨‼️【今日緊急死線提醒（{today_label}）】‼️🚨\n"
-                    f"❗❗ 尚有 {len(due_today)} 項今日截止（含考試）{extra_suffix} ❗❗\n"
-                    "❗❗❗❗❗❗❗❗❗❗"
+                    f"🚨 今日緊急死線提醒（{today_label}）\n"
+                    f"尚有 {len(due_today)} 項今日截止（含考試）{extra_suffix}"
                 )
             elif is_night_window and due_today:
                 header = (
-                    f"🔥【睡前最後搶救提醒（{today_label}）】\n"
-                    f"距離今日死線只剩最後一小時，尚有 {len(due_today)} 項作業未繳交！\n"
-                    + ("─" * 18)
+                    f"🔥 睡前最後搶救提醒（{today_label}）\n"
+                    f"距離今日死線只剩最後一小時，尚有 {len(due_today)} 項作業未繳交！"
                 )
             elif due_today:
                 h = now_taipei.hour
@@ -412,22 +406,13 @@ def main() -> int:
                 else:
                     greet_icon, greet_word = "🌙", "晚安"
                 header = (
-                    f"{greet_icon}【{greet_word}死線提醒（{today_label}）】\n"
-                    f"今日共有 {len(due_today)} 項未繳交作業{extra_suffix}：\n"
-                    + ("─" * 18)
-                )
-            elif due_in_two_days:
-                file_suffix = f"（另含 {len(recent_files)} 份新檔案）" if recent_files else ""
-                header = (
-                    f"⏰【作業／測驗截止前 2 天預告（{two_days_label} 截止）】\n"
-                    f"尚有 {len(due_in_two_days)} 項未繳交項目將於兩天後截止{file_suffix}，提醒您提早準備：\n"
-                    + ("─" * 18)
+                    f"{greet_icon} {greet_word}死線提醒（{today_label}）\n"
+                    f"今日共有 {len(due_today)} 項未繳交作業{extra_suffix}"
                 )
             else:
                 header = (
-                    f"📁【NTU COOL 新上傳講義／檔案通知（{today_label}）】\n"
-                    f"偵測到 {len(recent_files)} 份最新上傳檔案：\n"
-                    + ("─" * 18)
+                    f"⏰ 截止前 2 天預告（{two_days_label} 截止）\n"
+                    f"尚有 {len(due_in_two_days)} 項未繳交項目將於兩天後截止"
                 )
 
             line_service.push_alert(alerts, custom_header=header)

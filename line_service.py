@@ -112,8 +112,175 @@ def _format_alert_block(alert: dict[str, Any], index: int) -> str:
     return "\n".join(lines)
 
 
+def build_alert_flex_message(
+    alerts_list: list[dict[str, Any]],
+    *,
+    custom_header: str | None = None,
+) -> FlexMessage:
+    """將多筆通知整理為清爽美觀的 LINE Flex Message 卡片。"""
+    has_exam = any(a.get("item_type") == "quiz" for a in alerts_list)
+    header_bg = "#DC2626" if has_exam else "#1E40AF"
+    sub_color = "#FEE2E2" if has_exam else "#DBEAFE"
+
+    if custom_header:
+        header_lines = [line.strip() for line in custom_header.splitlines() if line.strip() and not set(line.strip()) <= {"─", "-", "❗"}]
+        title_text = header_lines[0] if header_lines else "📢 NTU COOL 通知"
+        subtitle_text = " ".join(header_lines[1:]) if len(header_lines) > 1 else f"共 {len(alerts_list)} 筆項目"
+    elif has_exam:
+        title_text = "🚨 緊急考試／測驗通知"
+        subtitle_text = f"偵測到 {len(alerts_list)} 筆新動態（含考試）"
+    else:
+        title_text = "📢 NTU COOL 新動態通知"
+        subtitle_text = f"偵測到 {len(alerts_list)} 筆項目"
+
+    card_boxes: list[dict[str, Any]] = []
+    for idx, alert in enumerate(alerts_list[:6]):
+        item_type = alert.get("item_type", "announcement")
+        type_label = _TYPE_LABEL_MAP.get(item_type, "🔔 新動態")
+        course_name = _clean_course_name(alert.get("course_name", "未知課程"))
+        raw_title = alert.get("raw_title") or alert.get("title", "未命名項目")
+        due_at = alert.get("due_at")
+        summary = alert.get("summary")
+        url = alert.get("url")
+
+        is_exam = item_type == "quiz"
+        badge_color = "#DC2626" if is_exam else "#2563EB"
+        card_bg = "#FEF2F2" if is_exam else "#F8FAFC"
+
+        card_contents: list[dict[str, Any]] = [
+            {
+                "type": "text",
+                "text": f"{type_label} ｜ {course_name}",
+                "size": "xxs",
+                "weight": "bold",
+                "color": badge_color,
+                "wrap": True,
+            },
+            {
+                "type": "text",
+                "text": str(raw_title),
+                "size": "sm",
+                "weight": "bold",
+                "color": "#0F172A",
+                "wrap": True,
+                "margin": "xs",
+            },
+        ]
+        if due_at:
+            card_contents.append(
+                {
+                    "type": "text",
+                    "text": f"⏰ 截止：{_format_due_time(due_at)}",
+                    "size": "xs",
+                    "weight": "bold",
+                    "color": "#B91C1C" if is_exam else "#D97706",
+                    "wrap": True,
+                    "margin": "xs",
+                }
+            )
+        if summary:
+            card_contents.append(
+                {
+                    "type": "text",
+                    "text": f"💡 {summary}",
+                    "size": "xs",
+                    "color": "#334155",
+                    "wrap": True,
+                    "margin": "sm",
+                }
+            )
+
+        card_box: dict[str, Any] = {
+            "type": "box",
+            "layout": "vertical",
+            "backgroundColor": card_bg,
+            "cornerRadius": "10px",
+            "paddingAll": "12px",
+            "margin": "none" if idx == 0 else "sm",
+            "contents": card_contents,
+        }
+        if url:
+            card_box["action"] = {
+                "type": "uri",
+                "label": "開啟項目",
+                "uri": to_external_browser_url(url),
+            }
+        card_boxes.append(card_box)
+
+    if len(alerts_list) > 6:
+        card_boxes.append(
+            {
+                "type": "text",
+                "text": f"... 尚有 {len(alerts_list) - 6} 筆通知，請點下方按鈕查看。",
+                "size": "xs",
+                "color": "#64748B",
+                "margin": "sm",
+                "align": "center",
+            }
+        )
+
+    bubble_dict = {
+        "type": "bubble",
+        "size": "mega",
+        "header": {
+            "type": "box",
+            "layout": "vertical",
+            "backgroundColor": header_bg,
+            "paddingAll": "14px",
+            "contents": [
+                {
+                    "type": "text",
+                    "text": title_text,
+                    "weight": "bold",
+                    "size": "md",
+                    "color": "#FFFFFF",
+                    "wrap": True,
+                },
+                {
+                    "type": "text",
+                    "text": subtitle_text,
+                    "size": "xs",
+                    "color": sub_color,
+                    "margin": "xs",
+                    "wrap": True,
+                },
+            ],
+        },
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "paddingAll": "12px",
+            "contents": card_boxes,
+        },
+        "footer": {
+            "type": "box",
+            "layout": "vertical",
+            "paddingAll": "10px",
+            "contents": [
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "color": header_bg,
+                    "height": "sm",
+                    "action": {
+                        "type": "uri",
+                        "label": "🔗 前往 NTU COOL",
+                        "uri": to_external_browser_url(config.COOL_BASE_URL),
+                    },
+                }
+            ],
+        },
+    }
+
+    return FlexMessage(
+        alt_text=f"{title_text}（{len(alerts_list)} 筆）",
+        contents=FlexContainer.from_dict(bubble_dict),
+        quick_reply=build_default_quick_reply(),
+    )
+
+
 def push_alert(alerts_list: list[dict[str, Any]], *, custom_header: str | None = None) -> bool:
-    """將多筆通知合併為「單一則」Push 訊息發送（含考試緊急標頭與底部快捷鍵）。"""
+    """將多筆通知合併為「單一則」Flex 卡片 Push 訊息發送（含快捷鍵與外部瀏覽器連結）。"""
     if not alerts_list:
         return False
 
@@ -121,39 +288,16 @@ def push_alert(alerts_list: list[dict[str, Any]], *, custom_header: str | None =
         logger.error("未設定 LINE_USER_ID，無法發送 LINE 主動推播。")
         return False
 
-    has_exam = any(a.get("item_type") == "quiz" for a in alerts_list)
-    if custom_header:
-        header = custom_header
-    elif has_exam:
-        header = (
-            "❗❗❗❗❗❗❗❗❗❗\n"
-            "🚨‼️【緊急考試通知】‼️🚨\n"
-            f"❗❗ 偵測到 {len(alerts_list)} 筆新動態（含考試）❗❗\n"
-            "❗❗❗❗❗❗❗❗❗❗"
-        )
-    else:
-        header = f"🚨 NTU COOL 偵測到 {len(alerts_list)} 筆新動態！\n" + ("─" * 18)
-
-    blocks = [_format_alert_block(alert, idx) for idx, alert in enumerate(alerts_list, start=1)]
-    full_text = header + "\n\n" + "\n\n".join(blocks)
-
-    if len(full_text) > 4800:
-        full_text = full_text[:4780] + "\n\n...（內容過長，其餘項目請至 NTU COOL 查看）"
-
     try:
+        flex_msg = build_alert_flex_message(alerts_list, custom_header=custom_header)
         api = _get_messaging_api()
         api.push_message(
             PushMessageRequest(
                 to=config.LINE_USER_ID,
-                messages=[
-                    TextMessage(
-                        text=full_text,
-                        quick_reply=build_default_quick_reply(),
-                    )
-                ],
+                messages=[flex_msg],
             )
         )
-        logger.info("已成功發送合併 LINE Push 推播（共 %d 筆項目）。", len(alerts_list))
+        logger.info("已成功發送合併 LINE Flex 推播（共 %d 筆項目）。", len(alerts_list))
         return True
     except Exception as exc:
         logger.error("LINE Push 推播失敗：%s", exc)

@@ -83,8 +83,16 @@ function checkCoolUpdates() {
       const rawSubject = msg.getSubject() || 'NTU COOL 通知信';
       const cleanTitle = shortenTitle_(rawSubject);
       const plainBody = extractCleanBody_(msg);
-      const summary = summarizeWithGemini_(rawSubject, plainBody);
       const category = classifyCategory_(rawSubject, plainBody);
+
+      // 講義／檔案上傳通知信不推播，直接標記已處理避免重複掃描
+      if (category === 'file') {
+        newNotifiedIds.push(uid);
+        threadHasAlert = true;
+        continue;
+      }
+
+      const summary = summarizeWithGemini_(rawSubject, plainBody);
       const parsedDue = extractDueDateFromText_(rawSubject + ' ' + plainBody);
 
       // 僅在未使用 Canvas API 同步時，才把信件猜測項目放進清單（避免污染精準清單）
@@ -157,7 +165,12 @@ function checkCoolUpdates() {
       for (const thread of pendingGmailThreads) thread.addLabel(label);
     }
   } else {
-    Logger.log('本次檢查無新動態。');
+    if (newNotifiedIds.length > 0) {
+      for (const uid of newNotifiedIds) notifiedIds.add(uid);
+      saveNotifiedIds_(notifiedIds);
+      for (const thread of pendingGmailThreads) thread.addLabel(label);
+    }
+    Logger.log('本次檢查無需推播的新動態。');
   }
 }
 
@@ -466,23 +479,29 @@ function handleTextMessage_(event) {
       '各位同學好：原訂本週五 13:20 於綜 102 舉行的期中考，因冷氣維修全面改至「博雅教學館 101 室」，' +
       '請提早 15 分鐘入場，可攜帶雙面 A4 大抄與無程式計算機。另外 HW3 期限順延至下週一 23:59，逾期扣 20%。';
     const aiSummary = summarizeWithGemini_(sampleSubject, sampleBody);
-    const demoAlertText =
-      '❗❗❗❗❗❗❗❗❗❗\n' +
-      '🚨‼️【Demo Day 緊急考試模擬】‼️🚨\n' +
-      '❗❗ 偵測到 2 筆新動態（含突襲小考）❗❗\n' +
-      '❗❗❗❗❗❗❗❗❗❗\n\n' +
-      '1. ❗❗❗ [⚡ 考試] 工程數學第 12 週隨堂突襲小考 ❗❗❗\n' +
-      '   ⏰ 期限：10 分鐘後立即截止\n' +
-      '   🔗 https://cool.ntu.edu.tw?openExternalBrowser=1\n\n' +
-      `2. [📢 公告] ${sampleSubject}\n` +
-      `   🤖 AI 濃縮：${aiSummary}`;
+    const demoFlex = buildAlertFlexMessage_(
+      [
+        {
+          category: 'exam',
+          type: '⚡ 考試',
+          title: '工程數學第 12 週隨堂突襲小考',
+          dueText: '10 分鐘後立即截止',
+          detail: '🤖 隨堂測驗已開放作答，請立即登入 NTU COOL 完成。',
+        },
+        {
+          category: 'notice',
+          type: '📢 公告',
+          title: sampleSubject,
+          dueText: '',
+          detail: aiSummary,
+        },
+      ],
+      '🚨 緊急考試通知（Demo 模擬）'
+    );
 
     const carousel = buildDashboardCarousel_(loadTasks_(), 'all');
     carousel.quickReply = buildQuickReplyBar_();
-    replyRaw_(event.replyToken, [
-      { type: 'text', text: demoAlertText },
-      carousel,
-    ]);
+    replyRaw_(event.replyToken, [demoFlex, carousel]);
     return;
   }
 
@@ -1140,9 +1159,21 @@ function formatCountdownMeta_(dueMs) {
 
 function classifyCategory_(subject, body) {
   const subj = (subject || '').toLowerCase();
-  // 成績出爐專屬分類（單獨推播通知，絕不塞進待辦清單）
-  if (/(已發佈的提交項目|最終分數|分數已更改|成績|graded|grade\s*posted)/.test(subj)) {
+  const head = (body || '').slice(0, 260).toLowerCase();
+  // 成績出爐／批改回饋專屬分類（單獨推播通知，絕不觸發紅色考試警報或塞進待辦清單）
+  if (
+    /(已發佈的提交項目|最終分數|分數已更改|成績|graded|grade\s*posted|submission\s*posted)/.test(subj) ||
+    /(released\s+grade\s+changes|new\s+comments\s+for|your\s+submission\s+has\s+been\s+graded|已批改|成績已公佈)/.test(head)
+  ) {
     return 'grade';
+  }
+  // 講義／檔案上傳通知（略過推播，避免洗版）
+  if (
+    /(新增檔案|新上傳檔案|已上傳檔案|檔案已上傳|new\s+file|file\s+uploaded|created\s+file|files\s+added)/.test(subj) ||
+    (/(講義|投影片|handout|lecture\s*note)/.test(subj) &&
+      !/(作業|報告|繳交|截止|考試|測驗|小考|期中|期末|quiz|exam|assignment|homework|due)/.test(subj))
+  ) {
+    return 'file';
   }
   if (/(閱卷|近期\s*ntu\s*cool\s*通知)/.test(subj)) {
     return 'notice';
@@ -1240,35 +1271,55 @@ function extractCleanBody_(msg) {
 }
 
 function summarizeWithGemini_(subject, body) {
-  const fallback = () => `📌 ${(body || subject).slice(0, 90)}${body.length > 90 ? '...' : ''}`;
+  const rawPreview = (body || subject || '').trim();
+  const fallback = () => `📌 ${rawPreview.slice(0, 90)}${rawPreview.length > 90 ? '...' : ''}`;
   const geminiKey = getSecret_('GEMINI_API_KEY');
-  if (!geminiKey) return fallback();
+  if (!geminiKey || geminiKey.startsWith('請')) return fallback();
 
   const prompt =
-    '你是台大 NTU COOL 課程助理。請將以下課程通知信濃縮為「不超過 60 個繁體中文字」的重點。\n' +
-    '規則：只准根據原文中明確出現的資訊回答，原文沒寫的時間請填「無」，嚴禁自行推測或編造。\n' +
-    '格式：📌 重點摘要｜⏰ 截止/考試時間｜⚠️ 注意事項\n\n' +
-    `主旨：${subject}\n內文：${body.slice(0, 1800)}`;
+    '你是台大 NTU COOL 課程助理。請用「不超過 65 個繁體中文字」精簡摘要以下通知信重點。\n' +
+    '規則：\n' +
+    '1. 只准根據原文中明確出現的資訊回答，嚴禁推測或編造。\n' +
+    '2. 直接輸出重點，有明確時間、地點或分數變動請寫出，沒提到的不要寫「無」。\n' +
+    '3. 語氣簡潔俐落，最多 2~3 個短句。\n\n' +
+    `主旨：${subject}\n內文：${(body || '').slice(0, 1800)}`;
 
-  const url =
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' +
-    encodeURIComponent(geminiKey);
-  try {
-    const res = UrlFetchApp.fetch(url, {
-      method: 'post',
-      contentType: 'application/json',
-      payload: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-      muteHttpExceptions: true,
-    });
-    if (res.getResponseCode() !== 200) return fallback();
-    const data = JSON.parse(res.getContentText());
-    const text = data.candidates && data.candidates[0] && data.candidates[0].content &&
-      data.candidates[0].content.parts && data.candidates[0].content.parts[0] &&
-      data.candidates[0].content.parts[0].text;
-    return text ? text.replace(/\s+/g, ' ').trim() : fallback();
-  } catch (err) {
-    return fallback();
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  for (const model of models) {
+    const url =
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=` +
+      encodeURIComponent(geminiKey);
+    try {
+      const res = UrlFetchApp.fetch(url, {
+        method: 'post',
+        contentType: 'application/json',
+        payload: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 160 },
+        }),
+        muteHttpExceptions: true,
+      });
+      const code = res.getResponseCode();
+      if (code !== 200) {
+        Logger.log(`Gemini (${model}) 回應 ${code}：${res.getContentText().slice(0, 200)}`);
+        continue;
+      }
+      const data = JSON.parse(res.getContentText());
+      const text =
+        data.candidates &&
+        data.candidates[0] &&
+        data.candidates[0].content &&
+        data.candidates[0].content.parts &&
+        data.candidates[0].content.parts[0] &&
+        data.candidates[0].content.parts[0].text;
+      if (text && text.trim()) {
+        return `🤖 ${text.replace(/\s+/g, ' ').trim()}`;
+      }
+    } catch (err) {
+      Logger.log(`Gemini (${model}) 例外：${err}`);
+    }
   }
+  return fallback();
 }
 
 function fetchUpcomingFromIcs_(icsUrl) {
@@ -1310,33 +1361,152 @@ function parseIcsDate_(val) {
     : new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 23), Number(m[5] || 59), Number(m[6] || 0));
 }
 
-function pushMergedLineAlert_(alerts) {
+function buildAlertFlexMessage_(alerts, customTitle) {
   const hasExam = alerts.some((item) => item.category === 'exam');
   const allGrades = alerts.every((item) => item.category === 'grade');
-  let header = `🚨 NTU COOL 偵測到 ${alerts.length} 筆新動態！\n${'─'.repeat(18)}`;
+
+  let theme = {
+    headerBg: '#1E40AF',
+    subColor: '#DBEAFE',
+    cardBg: '#F8FAFC',
+    title: customTitle || '📢 NTU COOL 課程新動態',
+    subtitle: `偵測到 ${alerts.length} 筆最新通知`,
+    altPrefix: '📢 NTU COOL 新動態',
+  };
   if (hasExam) {
-    header =
-      '❗❗❗❗❗❗❗❗❗❗\n' +
-      '🚨‼️【緊急考試通知】‼️🚨\n' +
-      `❗❗ 偵測到 ${alerts.length} 筆新動態（含考試）❗❗\n` +
-      '❗❗❗❗❗❗❗❗❗❗';
+    theme = {
+      headerBg: '#DC2626',
+      subColor: '#FEE2E2',
+      cardBg: '#FEF2F2',
+      title: customTitle || '🚨 緊急考試／測驗通知',
+      subtitle: `偵測到 ${alerts.length} 筆新動態（含考試）`,
+      altPrefix: '🚨 緊急考試通知',
+    };
   } else if (allGrades) {
-    header = `🏆 NTU COOL 成績出爐通知（共 ${alerts.length} 筆）！\n${'─'.repeat(18)}`;
+    theme = {
+      headerBg: '#0F766E',
+      subColor: '#CCFBF1',
+      cardBg: '#F0FDFA',
+      title: customTitle || '🏆 成績與批改通知',
+      subtitle: `共 ${alerts.length} 筆成績／回饋更新`,
+      altPrefix: '🏆 NTU COOL 成績通知',
+    };
   }
-  const blocks = alerts.map((item, idx) => {
-    const prefix = item.category === 'exam' ? '❗❗❗ ' : '';
-    const suffix = item.category === 'exam' ? ' ❗❗❗' : '';
-    const lines = [`${idx + 1}. ${prefix}[${item.type}] ${item.title}${suffix}`];
-    if (item.dueText) lines.push(`   ⏰ 期限：${item.dueText}`);
-    if (item.detail) lines.push(`   ${item.detail}`);
-    if (item.category === 'grade') lines.push('   🔗 https://cool.ntu.edu.tw?openExternalBrowser=1');
-    return lines.join('\n');
+
+  const cardBoxes = alerts.slice(0, 6).map((item, idx) => {
+    const badgeColor =
+      item.category === 'exam' ? '#DC2626' : item.category === 'grade' ? '#0F766E' : item.category === 'homework' ? '#2563EB' : '#475569';
+    const cardContents = [
+      {
+        type: 'text',
+        text: item.type || '📢 公告',
+        size: 'xxs',
+        weight: 'bold',
+        color: badgeColor,
+      },
+      {
+        type: 'text',
+        text: item.title || 'NTU COOL 通知',
+        size: 'sm',
+        weight: 'bold',
+        color: '#0F172A',
+        wrap: true,
+        margin: 'xs',
+      },
+    ];
+    if (item.dueText) {
+      cardContents.push({
+        type: 'text',
+        text: `⏰ 期限：${item.dueText}`,
+        size: 'xs',
+        weight: 'bold',
+        color: item.category === 'exam' ? '#B91C1C' : '#D97706',
+        wrap: true,
+        margin: 'xs',
+      });
+    }
+    if (item.detail) {
+      cardContents.push({
+        type: 'text',
+        text: item.detail,
+        size: 'xs',
+        color: '#334155',
+        wrap: true,
+        margin: 'sm',
+      });
+    }
+    return {
+      type: 'box',
+      layout: 'vertical',
+      backgroundColor: item.category === 'exam' ? '#FEF2F2' : theme.cardBg,
+      cornerRadius: '10px',
+      paddingAll: '12px',
+      margin: idx === 0 ? 'none' : 'sm',
+      contents: cardContents,
+    };
   });
 
-  let text = `${header}\n\n${blocks.join('\n\n')}`;
-  if (text.length > 4800) text = text.slice(0, 4780) + '\n\n...（其餘請至 COOL 查看）';
+  if (alerts.length > 6) {
+    cardBoxes.push({
+      type: 'text',
+      text: `... 尚有 ${alerts.length - 6} 筆通知，請前往 NTU COOL 查看。`,
+      size: 'xs',
+      color: '#64748B',
+      margin: 'sm',
+      align: 'center',
+    });
+  }
 
-  return pushLineMessages_([{ type: 'text', text: text, quickReply: buildQuickReplyBar_() }]);
+  const bubble = {
+    type: 'bubble',
+    size: 'mega',
+    header: {
+      type: 'box',
+      layout: 'vertical',
+      backgroundColor: theme.headerBg,
+      paddingAll: '14px',
+      contents: [
+        { type: 'text', text: theme.title, weight: 'bold', size: 'md', color: '#FFFFFF', wrap: true },
+        { type: 'text', text: theme.subtitle, size: 'xs', color: theme.subColor, margin: 'xs', wrap: true },
+      ],
+    },
+    body: {
+      type: 'box',
+      layout: 'vertical',
+      paddingAll: '12px',
+      contents: cardBoxes,
+    },
+    footer: {
+      type: 'box',
+      layout: 'vertical',
+      paddingAll: '10px',
+      contents: [
+        {
+          type: 'button',
+          style: 'primary',
+          color: theme.headerBg,
+          height: 'sm',
+          action: {
+            type: 'uri',
+            label: '🔗 前往 NTU COOL 查看',
+            uri: 'https://cool.ntu.edu.tw?openExternalBrowser=1',
+          },
+        },
+      ],
+    },
+  };
+
+  return {
+    type: 'flex',
+    altText: `${theme.altPrefix}（${alerts.length} 筆）`,
+    contents: bubble,
+  };
+}
+
+function pushMergedLineAlert_(alerts) {
+  const flexMsg = buildAlertFlexMessage_(alerts);
+  flexMsg.quickReply = buildQuickReplyBar_();
+  return pushLineMessages_([flexMsg]);
 }
 
 function pushLineMessages_(messages) {
