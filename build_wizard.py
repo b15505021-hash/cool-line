@@ -615,6 +615,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <p>只要 4 個步驟・免寫程式・完全免費｜打造你專屬的台大 NTU COOL 死線警報 &amp; LINE 行事曆助理</p>
       </div>
       <div class="topbar-actions">
+        <button type="button" class="btn-ghost-light" onclick="toggleQuickUpdate(true)">🔄 老用戶一鍵更新</button>
         <button type="button" class="btn-ghost-light" onclick="toggleFaq(true)">🆘 卡關了？常見問題急救箱</button>
         <button type="button" class="btn-ghost-light" onclick="clearSavedDraft()">🧹 重設全部</button>
       </div>
@@ -651,6 +652,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <span class="tag">開始前 15 秒｜完全免程式背景、總共只要 4 步</span>
         <h2>這個精靈會幫你做什麼？</h2>
         <p>不用裝任何軟體、不用懂程式、<strong>完全免費（$0）</strong>。所有帳號與密碼只存在「你自己的電腦瀏覽器與你自己的私人帳號」裡，連分享這份檔案給你的朋友都看不到！</p>
+        <div style="margin-top:12px; padding:10px 14px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
+          <span style="font-size:13px; color:#1e40af;">🔄 <strong>已經安裝過舊版？</strong>不用重走 4 個步驟，也不用重填學號與金鑰！</span>
+          <button type="button" class="btn btn-primary" onclick="toggleQuickUpdate(true)" style="padding:7px 14px; font-size:13px;">⚡ 點此 10 秒一鍵更新</button>
+        </div>
       </div>
 
       <div class="arch-grid">
@@ -1083,6 +1088,40 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- 老用戶 10 秒一鍵更新 Modal -->
+  <div class="modal-backdrop" id="quickUpdateModal" onclick="if(event.target===this) toggleQuickUpdate(false)">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>🔄 老用戶 10 秒一鍵更新（保留原有密碼／金鑰）</h3>
+        <button type="button" class="btn btn-outline" onclick="toggleQuickUpdate(false)" style="padding:6px 12px;">✕ 關閉</button>
+      </div>
+
+      <div class="faq-item">
+        <strong>① 一鍵更新 GitHub 雲端爬蟲（完全不動你原本的 Secrets）</strong>
+        <div style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
+          <input type="password" id="quGhToken" placeholder="貼上你的 GitHub Token (ghp_... / github_pat_...)" style="width:100%; padding:9px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+          <input type="text" id="quRepoName" value="cool-line" placeholder="倉庫名稱（預設 cool-line）" style="width:100%; padding:9px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+          <button type="button" class="btn btn-primary" id="btnQuickUpdateGh" onclick="quickUpdateGitHub()">🚀 一鍵同步最新版程式碼</button>
+        </div>
+        <div id="quickUpdateLog" class="log-box" style="margin-top:8px; max-height:140px; display:none;"></div>
+      </div>
+
+      <div class="faq-item">
+        <strong>② 一鍵複製最新 GAS <code>Code.gs</code>（免重填 LINE / Gemini 金鑰）</strong>
+        <p style="margin:6px 0 8px; font-size:13px; color:#475569;">
+          舊版已把您的金鑰記在 GAS 雲端屬性中，直接覆蓋貼上即可，<b>不需要再填一次任何 Token</b>：
+        </p>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+          <button type="button" class="btn btn-success" id="btnCopyLatestGs" onclick="copyLatestCodeGs()">📋 一鍵複製最新 Code.gs</button>
+          <a href="https://script.google.com/home" target="_blank" rel="noopener" class="btn btn-outline" style="text-decoration:none;">🔗 打開 Google Apps Script</a>
+        </div>
+        <p style="margin:8px 0 0; font-size:12px; color:#64748b;">
+          貼上步驟：打開你的專案 → <code>Ctrl+A</code> 全選刪除 → <code>Ctrl+V</code> 貼上 → 右上角「部署 → 管理部署作業 → 編輯 (✏️) → 版本選 <b>建立新版本</b> → 部署」。
+        </p>
+      </div>
+    </div>
+  </div>
+
   <!-- 內嵌乾淨開源專案白名單檔案（無任何個人機密） -->
   <script id="repo-files-data" type="application/json">__REPO_FILES_JSON__</script>
 
@@ -1109,6 +1148,27 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     function toggleFaq(open) {
       el('faqModal').classList.toggle('open', !!open);
+    }
+
+    function toggleQuickUpdate(open) {
+      if (open) {
+        const savedGh = val('githubToken').trim();
+        if (savedGh && !el('quGhToken').value) el('quGhToken').value = savedGh;
+      }
+      el('quickUpdateModal').classList.toggle('open', !!open);
+    }
+
+    async function copyLatestCodeGs() {
+      const code = REPO_FILES['gas/Code.gs'] || '';
+      if (!code) return;
+      try {
+        await navigator.clipboard.writeText(code);
+        const btn = el('btnCopyLatestGs');
+        btn.textContent = '✅ 已複製！請至 GAS 貼上並部署新版本';
+        setTimeout(() => { btn.textContent = '📋 一鍵複製最新 Code.gs'; }, 3500);
+      } catch (e) {
+        alert('複製失敗，請改用步驟 3 的「下載 Code.gs」。');
+      }
     }
 
     // ---------- 步驟切換與暫存 ----------
@@ -1771,6 +1831,120 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       markStepDone(4, true);
     }
 
+    async function pushRepoFilesToGitHub(ghToken, owner, repoName, branch, commitMsg, logFn) {
+      let refRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/git/ref/heads/${branch}`);
+      if (!refRes.ok && (refRes.status === 404 || refRes.status === 409)) {
+        const initPut = await ghFetch(ghToken, `/repos/${owner}/${repoName}/contents/README.md`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            message: 'chore: initialize cool-line repository',
+            content: utf8ToBase64(REPO_FILES['README.md']),
+            branch
+          })
+        });
+        if (!initPut.ok) throw new Error(`初始化空倉庫失敗（HTTP ${initPut.status}）`);
+        await sleep(1200);
+        refRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/git/ref/heads/${branch}`);
+      }
+      if (!refRes.ok) throw new Error(`讀取分支 ${branch} 失敗（HTTP ${refRes.status}）`);
+      const headSha = refRes.data.object.sha;
+
+      const workflowPath = '.github/workflows/daily_cool.yml';
+      const nonWorkflowPaths = Object.keys(REPO_FILES).filter(p => p !== workflowPath);
+      logFn(`▶ 上傳 ${nonWorkflowPaths.length} 份 COOL-LINE 主程式與每日排程...`, 'info');
+
+      const headCommitRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/git/commits/${headSha}`);
+      if (!headCommitRes.ok) throw new Error(`讀取 Commit 失敗（HTTP ${headCommitRes.status}）`);
+      const treeRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/git/trees`, {
+        method: 'POST',
+        body: JSON.stringify({
+          base_tree: headCommitRes.data.tree.sha,
+          tree: nonWorkflowPaths.map(filePath => ({
+            path: filePath,
+            mode: '100644',
+            type: 'blob',
+            content: REPO_FILES[filePath]
+          }))
+        })
+      });
+      if (!treeRes.ok) throw new Error(`建立檔案樹失敗（HTTP ${treeRes.status}）`);
+
+      const commitRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/git/commits`, {
+        method: 'POST',
+        body: JSON.stringify({
+          message: commitMsg,
+          tree: treeRes.data.sha,
+          parents: [headSha]
+        })
+      });
+      if (!commitRes.ok) throw new Error(`建立 Commit 失敗（HTTP ${commitRes.status}）`);
+
+      const patchRefRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/git/refs/heads/${branch}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ sha: commitRes.data.sha, force: false })
+      });
+      if (!patchRefRes.ok) throw new Error(`更新分支失敗（HTTP ${patchRefRes.status}）`);
+
+      let existingWfSha = null;
+      const wfCheck = await ghFetch(ghToken, `/repos/${owner}/${repoName}/contents/${workflowPath}?ref=${encodeURIComponent(branch)}`);
+      if (wfCheck.ok && wfCheck.data?.sha) existingWfSha = wfCheck.data.sha;
+      const wfBody = {
+        message: 'ci: sync daily NTU COOL workflow',
+        content: utf8ToBase64(REPO_FILES[workflowPath]),
+        branch
+      };
+      if (existingWfSha) wfBody.sha = existingWfSha;
+
+      const wfPutRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/contents/${workflowPath}`, {
+        method: 'PUT',
+        body: JSON.stringify(wfBody)
+      });
+      if (!wfPutRes.ok) {
+        if (wfPutRes.status === 403 || wfPutRes.status === 404) {
+          throw new Error('上傳自動排程失敗：您的 GitHub 授權碼漏勾了「workflow」權限！請回步驟 2 點綠色按鈕重新產生一組授權碼。');
+        }
+        throw new Error(`上傳工作流失敗（HTTP ${wfPutRes.status}）：${wfPutRes.data?.message || ''}`);
+      }
+    }
+
+    async function quickUpdateGitHub() {
+      const ghToken = (el('quGhToken').value || '').trim();
+      const repoName = (el('quRepoName').value || 'cool-line').trim() || 'cool-line';
+      const logEl = el('quickUpdateLog');
+      const btn = el('btnQuickUpdateGh');
+      if (!ghToken) {
+        alert('請先貼上您的 GitHub Token！');
+        return;
+      }
+      logEl.style.display = 'block';
+      logEl.innerHTML = '';
+      const qLog = (msg, cls = '') => {
+        const line = document.createElement('div');
+        if (cls) line.className = 'log-' + cls;
+        line.textContent = msg;
+        logEl.appendChild(line);
+        logEl.scrollTop = logEl.scrollHeight;
+      };
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在同步最新程式碼...';
+      try {
+        qLog('▶ 驗證 GitHub 帳號...', 'info');
+        const userRes = await ghFetch(ghToken, '/user');
+        if (!userRes.ok) throw new Error(`GitHub 授權碼無效（HTTP ${userRes.status}）`);
+        const owner = userRes.data.login;
+        const repoRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}`);
+        if (!repoRes.ok) throw new Error(`找不到倉庫 ${owner}/${repoName}（HTTP ${repoRes.status}）`);
+        const branch = repoRes.data.default_branch || 'main';
+        await pushRepoFilesToGitHub(ghToken, owner, repoName, branch, 'chore: update COOL-LINE bot via quick updater', qLog);
+        qLog(`🎉 已成功更新 ${owner}/${repoName} 到最新版（所有原有 Secrets 完整保留）！`, 'ok');
+      } catch (err) {
+        qLog(`❌ 更新失敗：${err.message || err}`, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🚀 一鍵同步最新版程式碼';
+      }
+    }
+
     async function deployToGitHub() {
       if (state.isDeploying) return;
 
@@ -1850,79 +2024,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
         state.lastBranch = branch;
 
-        let refRes = await ghFetch(ghToken, `/repos/${owner}/cool-line/git/ref/heads/${branch}`);
-        if (!refRes.ok && (refRes.status === 404 || refRes.status === 409)) {
-          const initPut = await ghFetch(ghToken, `/repos/${owner}/cool-line/contents/README.md`, {
-            method: 'PUT',
-            body: JSON.stringify({
-              message: 'chore: initialize cool-line repository',
-              content: utf8ToBase64(REPO_FILES['README.md']),
-              branch
-            })
-          });
-          if (!initPut.ok) throw new Error(`初始化空倉庫失敗（HTTP ${initPut.status}）`);
-          await sleep(1200);
-          refRes = await ghFetch(ghToken, `/repos/${owner}/cool-line/git/ref/heads/${branch}`);
-        }
-        if (!refRes.ok) throw new Error(`讀取分支 ${branch} 失敗（HTTP ${refRes.status}）`);
-        const headSha = refRes.data.object.sha;
-
-        const workflowPath = '.github/workflows/daily_cool.yml';
-        const nonWorkflowPaths = Object.keys(REPO_FILES).filter(p => p !== workflowPath);
-        appendLog(`▶ [3/5] 上傳 ${nonWorkflowPaths.length} 份 COOL-LINE 主程式與每日排程...`, 'info');
-
-        const headCommitRes = await ghFetch(ghToken, `/repos/${owner}/cool-line/git/commits/${headSha}`);
-        if (!headCommitRes.ok) throw new Error(`讀取 Commit 失敗（HTTP ${headCommitRes.status}）`);
-        const treeRes = await ghFetch(ghToken, `/repos/${owner}/cool-line/git/trees`, {
-          method: 'POST',
-          body: JSON.stringify({
-            base_tree: headCommitRes.data.tree.sha,
-            tree: nonWorkflowPaths.map(filePath => ({
-              path: filePath,
-              mode: '100644',
-              type: 'blob',
-              content: REPO_FILES[filePath]
-            }))
-          })
-        });
-        if (!treeRes.ok) throw new Error(`建立檔案樹失敗（HTTP ${treeRes.status}）`);
-
-        const commitRes = await ghFetch(ghToken, `/repos/${owner}/cool-line/git/commits`, {
-          method: 'POST',
-          body: JSON.stringify({
-            message: 'feat: deploy COOL-LINE bot via setup wizard v2',
-            tree: treeRes.data.sha,
-            parents: [headSha]
-          })
-        });
-        if (!commitRes.ok) throw new Error(`建立 Commit 失敗（HTTP ${commitRes.status}）`);
-
-        const patchRefRes = await ghFetch(ghToken, `/repos/${owner}/cool-line/git/refs/heads/${branch}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ sha: commitRes.data.sha, force: false })
-        });
-        if (!patchRefRes.ok) throw new Error(`更新分支失敗（HTTP ${patchRefRes.status}）`);
-
-        let existingWfSha = null;
-        const wfCheck = await ghFetch(ghToken, `/repos/${owner}/cool-line/contents/${workflowPath}?ref=${encodeURIComponent(branch)}`);
-        if (wfCheck.ok && wfCheck.data?.sha) existingWfSha = wfCheck.data.sha;
-        const wfBody = {
-          message: 'ci: enable daily NTU COOL auto-sync workflow',
-          content: utf8ToBase64(REPO_FILES[workflowPath]),
-          branch
-        };
-        if (existingWfSha) wfBody.sha = existingWfSha;
-
-        const wfPutRes = await ghFetch(ghToken, `/repos/${owner}/cool-line/contents/${workflowPath}`, {
-          method: 'PUT',
-          body: JSON.stringify(wfBody)
-        });
-        if (!wfPutRes.ok) {
-          if (wfPutRes.status === 403 || wfPutRes.status === 404) {
-            throw new Error('上傳自動排程失敗：您的 GitHub 授權碼漏勾了「workflow」權限！請回步驟 2 點綠色按鈕重新產生一組授權碼。');
-          }
-          throw new Error(`上傳工作流失敗（HTTP ${wfPutRes.status}）：${wfPutRes.data?.message || ''}`);
-        }
+        appendLog('▶ [3/5] 同步 COOL-LINE 主程式與每日排程...', 'info');
+        await pushRepoFilesToGitHub(ghToken, owner, 'cool-line', branch, 'feat: deploy COOL-LINE bot via setup wizard v2', appendLog);
         appendLog('  ✅ 主程式與每日自動排程上傳完成！', 'ok');
 
         appendLog('▶ [4/5] 本機加密並寫入 5 組 GitHub Secrets...', 'info');
