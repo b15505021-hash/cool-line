@@ -216,6 +216,69 @@ def fetch_unsubmitted_tasks() -> tuple[list[dict[str, Any]], list[dict[str, Any]
     return unsubmitted, recent_files
 
 
+def _fmt_score(val: Any) -> str:
+    """將浮點數成績格式化（整數去 .0，小數保留最多 2 位）。"""
+    try:
+        num = float(val)
+        return str(int(num)) if num.is_integer() else f"{num:.2f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return str(val)
+
+
+def fetch_recent_graded_submissions(hours: int = 36) -> list[dict[str, Any]]:
+    """登入 NTU COOL 抓取最近 hours 小時內已批改並公開的成績。"""
+    ensure_cool_session_ready()
+    courses = scraper.fetch_active_courses()
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    graded_items: list[dict[str, Any]] = []
+
+    for course in courses:
+        cid = course["id"]
+        cname = course.get("name", f"課程 {cid}")
+        assignments = scraper._cool_get_json(
+            f"{config.COOL_API_BASE_URL}/courses/{cid}/assignments?include[]=submission&per_page=50",
+            allow_disabled_tab=True,
+        )
+        if not isinstance(assignments, list):
+            continue
+
+        for a in assignments:
+            sub = a.get("submission") or {}
+            graded_dt = _parse_iso(sub.get("graded_at") or sub.get("posted_at"))
+            if graded_dt is None or graded_dt < cutoff:
+                continue
+
+            score = sub.get("score")
+            grade = sub.get("grade")
+            pts = a.get("points_possible")
+            if score is not None and pts:
+                score_text = f"得分：{_fmt_score(score)} / {_fmt_score(pts)}"
+            elif score is not None:
+                score_text = f"得分：{_fmt_score(score)}"
+            elif grade:
+                score_text = f"成績：{grade}"
+            else:
+                score_text = "已批改（成績未公開或僅有評語）"
+
+            graded_items.append(
+                {
+                    "course_name": cname,
+                    "item_type": "announcement",
+                    "raw_title": (a.get("name") or "未命名項目").strip(),
+                    "title": (a.get("name") or "未命名項目").strip(),
+                    "due_at": None,
+                    "url": a.get("html_url") or config.COOL_BASE_URL,
+                    "summary": score_text,
+                    "_graded_ts": graded_dt.timestamp(),
+                }
+            )
+
+    graded_items.sort(key=lambda x: x["_graded_ts"], reverse=True)
+    for item in graded_items:
+        item.pop("_graded_ts", None)
+    return graded_items
+
+
 def sync_to_gas_webhook(
     tasks: list[dict[str, Any]] | None,
     mark_morning_date: str | None = None,
@@ -274,6 +337,22 @@ def mark_gas_push_dates(morning_date: str | None = None, weekly_date: str | None
 
 def main() -> int:
     try:
+        sync_mode = os.getenv("SYNC_MODE", "all").strip().lower()
+        if sync_mode == "grades":
+            graded_items = fetch_recent_graded_submissions(hours=36)
+            logger.info("成績模式：共抓到 %d 筆近期已批改成績。", len(graded_items))
+            if config.LINE_CHANNEL_ACCESS_TOKEN and config.LINE_USER_ID:
+                if graded_items:
+                    line_service.push_alert(
+                        graded_items[:6],
+                        custom_header=f"🏆 NTU COOL 最新成績出爐（{len(graded_items)} 筆）",
+                    )
+                else:
+                    line_service.push_warning(
+                        "🏆 NTU COOL 偵測到成績／批改更新，但該課程可能尚未公開具體分數，請登入 COOL 查看。"
+                    )
+            return 0
+
         tasks, recent_files = fetch_unsubmitted_tasks()
         logger.info("共偵測到 %d 筆未繳交作業／測驗、%d 筆新上傳檔案。", len(tasks), len(recent_files))
         for t in tasks[:10]:

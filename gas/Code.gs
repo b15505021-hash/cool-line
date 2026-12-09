@@ -158,7 +158,19 @@ function checkCoolUpdates() {
   if (!canvasMode) saveTasks_(tasks);
 
   if (alerts.length > 0) {
-    const pushOk = pushMergedLineAlert_(alerts);
+    const hasGrade = alerts.some((item) => item.category === 'grade');
+    const nonGradeAlerts = alerts.filter((item) => item.category !== 'grade');
+    let alertsToPush = alerts;
+
+    if (hasGrade && canvasMode) {
+      const ghRes = triggerGithubCoolCrawler_('grades');
+      if (ghRes.ok) {
+        Logger.log('偵測到成績出爐信，已觸發 GitHub Actions 自動抓取具體分數。');
+        alertsToPush = nonGradeAlerts;
+      }
+    }
+
+    const pushOk = alertsToPush.length > 0 ? pushMergedLineAlert_(alertsToPush) : true;
     if (pushOk) {
       for (const uid of newNotifiedIds) notifiedIds.add(uid);
       saveNotifiedIds_(notifiedIds);
@@ -755,7 +767,7 @@ function buildQuickReplyBar_() {
   };
 }
 
-function triggerGithubCoolCrawler_() {
+function triggerGithubCoolCrawler_(syncMode = 'all') {
   const repo = getSecret_('GITHUB_REPO');
   const ghToken = getSecret_('GITHUB_TOKEN');
   if (!repo || !ghToken) {
@@ -774,7 +786,7 @@ function triggerGithubCoolCrawler_() {
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
       },
-      payload: JSON.stringify({ ref: 'main' }),
+      payload: JSON.stringify({ ref: 'main', inputs: { sync_mode: syncMode } }),
       muteHttpExceptions: true,
     });
     const code = res.getResponseCode();

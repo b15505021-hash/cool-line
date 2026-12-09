@@ -8,7 +8,12 @@ on:
     - cron: '0 12 * * 0'
     # 每天晚上 23:00 (台北時間 UTC+8) 最後 1 小時未繳交搶救提醒，對應 UTC 15:00
     - cron: '0 15 * * *'
-  workflow_dispatch: # 支援手動一鍵觸發測試
+  workflow_dispatch: # 支援手動一鍵觸發測試或成績事件觸發
+    inputs:
+      sync_mode:
+        description: '同步模式 (all=完整同步 / grades=僅抓最新成績)'
+        required: false
+        default: 'all'
 
 jobs:
   sync-cool:
@@ -54,4 +59,5 @@ jobs:
           WEBWORK_USER: ${{ secrets.WEBWORK_USER }}
           WEBWORK_PASSWORD: ${{ secrets.WEBWORK_PASSWORD }}
           TRIGGER_EVENT: ${{ github.event_name }}
+          SYNC_MODE: ${{ github.event.inputs.sync_mode || 'all' }}
         run: python cloud_sync.py
