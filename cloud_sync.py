@@ -225,8 +225,8 @@ def _fmt_score(val: Any) -> str:
         return str(val)
 
 
-def fetch_recent_graded_submissions(hours: int = 36) -> list[dict[str, Any]]:
-    """登入 NTU COOL 抓取最近 hours 小時內已批改並公開的成績。"""
+def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[dict[str, Any]]:
+    """登入 NTU COOL 抓取最近 hours 小時內已批改並公開的成績與全班統計。"""
     ensure_cool_session_ready()
     courses = scraper.fetch_active_courses()
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
@@ -235,6 +235,7 @@ def fetch_recent_graded_submissions(hours: int = 36) -> list[dict[str, Any]]:
     for course in courses:
         cid = course["id"]
         cname = course.get("name", f"課程 {cid}")
+        short_cname = cname.split(" ")[0][:14]
         assignments = scraper._cool_get_json(
             f"{config.COOL_API_BASE_URL}/courses/{cid}/assignments?include[]=submission&include[]=score_statistics&per_page=50",
             allow_disabled_tab=True,
@@ -251,6 +252,8 @@ def fetch_recent_graded_submissions(hours: int = 36) -> list[dict[str, Any]]:
             score = sub.get("score")
             grade = sub.get("grade")
             pts = a.get("points_possible")
+            is_exam = _is_real_exam(a.get("name") or "", default_exam=bool(a.get("quiz_id")))
+
             if score is not None and pts:
                 score_text = f"得分：{_fmt_score(score)} / {_fmt_score(pts)}"
             elif score is not None:
@@ -260,31 +263,31 @@ def fetch_recent_graded_submissions(hours: int = 36) -> list[dict[str, Any]]:
             else:
                 score_text = "已批改（成績未公開或僅有評語）"
 
-            stats = a.get("score_statistics") or {}
-            stat_parts: list[str] = []
-            if stats.get("mean") is not None:
-                stat_parts.append(f"平均 {_fmt_score(stats['mean'])}")
-            if stats.get("median") is not None:
-                stat_parts.append(f"中位數(PR50) {_fmt_score(stats['median'])}")
-            if stats.get("upper_q") is not None:
-                stat_parts.append(f"PR75 {_fmt_score(stats['upper_q'])}")
-            if stats.get("lower_q") is not None:
-                stat_parts.append(f"PR25 {_fmt_score(stats['lower_q'])}")
-            if stats.get("max") is not None and stats.get("min") is not None:
-                stat_parts.append(f"最高/低 {_fmt_score(stats['max'])}/{_fmt_score(stats['min'])}")
-
-            if stat_parts:
-                score_text += "\n📊 " + "｜".join(stat_parts)
+            raw_stats = a.get("score_statistics") or {}
+            stats: dict[str, float] = {}
+            for k in ("mean", "median", "max", "min", "upper_q", "lower_q"):
+                if raw_stats.get(k) is not None:
+                    try:
+                        stats[k] = round(float(raw_stats[k]), 2)
+                    except (TypeError, ValueError):
+                        pass
 
             graded_items.append(
                 {
-                    "course_name": cname,
-                    "item_type": "announcement",
-                    "raw_title": (a.get("name") or "未命名項目").strip(),
-                    "title": (a.get("name") or "未命名項目").strip(),
+                    "id": f"g_{a['id']}",
+                    "course_name": short_cname,
+                    "item_type": "quiz" if is_exam else "assignment",
+                    "raw_title": (a.get("name") or "未命名項目").strip()[:40],
+                    "title": (a.get("name") or "未命名項目").strip()[:40],
+                    "score": round(float(score), 2) if score is not None else None,
+                    "pts": round(float(pts), 2) if pts else None,
+                    "grade": str(grade) if grade is not None else None,
+                    "gradedMs": int(graded_dt.timestamp() * 1000),
+                    "gradedDisplay": _format_taipei_display(graded_dt),
                     "due_at": None,
-                    "url": a.get("html_url") or config.COOL_BASE_URL,
+                    "url": line_service.to_external_browser_url(a.get("html_url") or config.COOL_BASE_URL),
                     "summary": score_text,
+                    "stats": stats,
                     "_graded_ts": graded_dt.timestamp(),
                 }
             )
@@ -292,13 +295,14 @@ def fetch_recent_graded_submissions(hours: int = 36) -> list[dict[str, Any]]:
     graded_items.sort(key=lambda x: x["_graded_ts"], reverse=True)
     for item in graded_items:
         item.pop("_graded_ts", None)
-    return graded_items
+    return graded_items[:limit]
 
 
 def sync_to_gas_webhook(
     tasks: list[dict[str, Any]] | None,
     mark_morning_date: str | None = None,
     mark_weekly_date: str | None = None,
+    grades: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     """將真實未繳交清單（以及備援 Token / 日期標記）同步給 GAS Webhook。"""
     gas_url = os.getenv("GAS_WEBHOOK_URL", "").strip()
@@ -330,6 +334,22 @@ def sync_to_gas_webhook(
         payload["mark_morning_date"] = mark_morning_date
     if mark_weekly_date:
         payload["mark_weekly_date"] = mark_weekly_date
+    if grades is not None:
+        payload["grades"] = [
+            {
+                "id": g["id"],
+                "course": g["course_name"],
+                "title": g["title"],
+                "cat": "exam" if g["item_type"] == "quiz" else "hw",
+                "score": g["score"],
+                "pts": g["pts"],
+                "grade": g["grade"],
+                "gradedDisplay": g["gradedDisplay"],
+                "url": g["url"],
+                "stats": g["stats"],
+            }
+            for g in grades[:25]
+        ]
 
     resp = requests.post(gas_url, json=payload, timeout=20, allow_redirects=True)
     logger.info("同步至 GAS 回應狀態：%s (%s)", resp.status_code, resp.text[:80])
@@ -355,13 +375,25 @@ def main() -> int:
     try:
         sync_mode = os.getenv("SYNC_MODE", "all").strip().lower()
         if sync_mode == "grades":
-            graded_items = fetch_recent_graded_submissions(hours=36)
-            logger.info("成績模式：共抓到 %d 筆近期已批改成績。", len(graded_items))
+            graded_items = fetch_recent_graded_submissions(hours=24 * 60, limit=25)
+            logger.info("成績模式：共抓到 %d 筆已批改成績（含 60 天內紀錄）。", len(graded_items))
+            sync_to_gas_webhook(None, grades=graded_items)
             if config.LINE_CHANNEL_ACCESS_TOKEN and config.LINE_USER_ID:
                 if graded_items:
-                    line_service.push_alert(
-                        graded_items[:6],
-                        custom_header=f"🏆 NTU COOL 最新成績出爐（{len(graded_items)} 筆）",
+                    latest = graded_items[0]
+                    # 推播最新一筆「防窺模式」卡片（或附統計），點擊即可免費 Reply 揭曉
+                    line_service.push_grade_blind_flex(
+                        {
+                            "id": latest["id"],
+                            "course": latest["course_name"],
+                            "title": latest["title"],
+                            "score": latest["score"],
+                            "pts": latest["pts"],
+                            "grade": latest["grade"],
+                            "gradedDisplay": latest["gradedDisplay"],
+                            "url": latest["url"],
+                            "stats": latest["stats"],
+                        }
                     )
                 else:
                     line_service.push_warning(
@@ -374,7 +406,8 @@ def main() -> int:
         for t in tasks[:10]:
             logger.info(" - [%s] %s (%s)", t["category"], t["title"], t["dueDisplay"])
 
-        sync_state = sync_to_gas_webhook(tasks)
+        graded_items = fetch_recent_graded_submissions(hours=24 * 60, limit=25)
+        sync_state = sync_to_gas_webhook(tasks, grades=graded_items)
 
         # 自動檢查並安裝 LINE 底部 6 格常駐圖文選單（若已是最新版會直接略過）
         rich_menu.ensure_rich_menu(force=False)

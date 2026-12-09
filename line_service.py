@@ -304,6 +304,161 @@ def push_alert(alerts_list: list[dict[str, Any]], *, custom_header: str | None =
         return False
 
 
+def _fmt_num(val: Any) -> str:
+    try:
+        n = float(val)
+        return str(int(n)) if n.is_integer() else f"{n:.1f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return "-"
+
+
+def push_grade_blind_flex(g: dict[str, Any]) -> bool:
+    """推播單筆「全班分數統計（防窺模式）」Flex 卡片，點擊按鈕可免費揭曉個人成績。"""
+    if not config.LINE_USER_ID:
+        return False
+    stats = g.get("stats") or {}
+    pts_str = _fmt_num(g.get("pts")) if g.get("pts") else "100"
+    course = str(g.get("course") or "課程")
+    title = str(g.get("title") or "最新成績")
+    gid = str(g.get("id") or "")
+    url = to_external_browser_url(g.get("url") or config.COOL_BASE_URL)
+
+    def _stat_cell(label: str, val: Any) -> dict[str, Any]:
+        return {
+            "type": "box",
+            "layout": "vertical",
+            "flex": 1,
+            "backgroundColor": "#FFFFFF",
+            "cornerRadius": "8px",
+            "paddingAll": "10px",
+            "contents": [
+                {"type": "text", "text": label, "size": "xxs", "color": "#64748B"},
+                {
+                    "type": "text",
+                    "text": _fmt_num(val) if val is not None else "-",
+                    "size": "lg",
+                    "weight": "bold",
+                    "color": "#0F172A",
+                    "margin": "xs",
+                },
+            ],
+        }
+
+    body_contents: list[dict[str, Any]] = [
+        {
+            "type": "box",
+            "layout": "horizontal",
+            "backgroundColor": "#1E293B",
+            "cornerRadius": "10px",
+            "paddingAll": "12px",
+            "justifyContent": "center",
+            "contents": [
+                {
+                    "type": "text",
+                    "text": f"🙈 你的成績仍隱藏中： ████ / {pts_str}",
+                    "size": "sm",
+                    "weight": "bold",
+                    "color": "#FDE047",
+                    "align": "center",
+                    "wrap": True,
+                }
+            ],
+        }
+    ]
+
+    if stats:
+        body_contents.append(
+            {
+                "type": "box",
+                "layout": "vertical",
+                "backgroundColor": "#F8FAFC",
+                "cornerRadius": "12px",
+                "paddingAll": "12px",
+                "margin": "md",
+                "contents": [
+                    {"type": "text", "text": "📊 分數詳細資料（全班分布）", "size": "xs", "weight": "bold", "color": "#334155"},
+                    {
+                        "type": "box",
+                        "layout": "horizontal",
+                        "spacing": "sm",
+                        "margin": "sm",
+                        "contents": [_stat_cell("平均分數", stats.get("mean")), _stat_cell("中位數", stats.get("median"))],
+                    },
+                    {
+                        "type": "box",
+                        "layout": "horizontal",
+                        "spacing": "sm",
+                        "margin": "sm",
+                        "contents": [_stat_cell("最高分數", stats.get("max")), _stat_cell("最低分數", stats.get("min"))],
+                    },
+                    {
+                        "type": "box",
+                        "layout": "horizontal",
+                        "spacing": "sm",
+                        "margin": "sm",
+                        "contents": [_stat_cell("第 3 四分位數 (Q3)", stats.get("upper_q")), _stat_cell("第 1 四分位數 (Q1)", stats.get("lower_q"))],
+                    },
+                ],
+            }
+        )
+
+    bubble_dict = {
+        "type": "bubble",
+        "size": "mega",
+        "header": {
+            "type": "box",
+            "layout": "vertical",
+            "backgroundColor": "#334155",
+            "paddingAll": "14px",
+            "contents": [
+                {"type": "text", "text": "📊 全班分數統計（防窺模式）", "size": "md", "weight": "bold", "color": "#FFFFFF"},
+                {"type": "text", "text": f"{course} · {title}", "size": "xs", "color": "#CBD5E1", "margin": "xs", "wrap": True},
+            ],
+        },
+        "body": {"type": "box", "layout": "vertical", "paddingAll": "14px", "contents": body_contents},
+        "footer": {
+            "type": "box",
+            "layout": "vertical",
+            "spacing": "sm",
+            "paddingAll": "12px",
+            "contents": [
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "color": "#2D6A5B",
+                    "height": "sm",
+                    "action": {"type": "postback", "label": "👀 深呼吸完畢！揭曉我的成績", "data": f"action=grade_reveal&gid={gid}"},
+                },
+                {
+                    "type": "button",
+                    "style": "link",
+                    "height": "sm",
+                    "action": {"type": "uri", "label": "🔗 前往 NTU COOL 查看", "uri": url},
+                },
+            ],
+        },
+    }
+
+    try:
+        api = _get_messaging_api()
+        api.push_message(
+            PushMessageRequest(
+                to=config.LINE_USER_ID,
+                messages=[
+                    FlexMessage(
+                        alt_text=f"📊 {course} {title} 成績出爐（防窺模式）",
+                        contents=FlexContainer.from_dict(bubble_dict),
+                        quick_reply=build_default_quick_reply(),
+                    )
+                ],
+            )
+        )
+        return True
+    except Exception as exc:
+        logger.error("LINE 成績防窺推播失敗：%s", exc)
+        return False
+
+
 def push_warning(message: str) -> bool:
     """發送系統警告訊息給使用者。"""
     if not config.LINE_USER_ID:

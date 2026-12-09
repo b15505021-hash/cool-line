@@ -24,6 +24,7 @@ const CONFIG = {
 
 const PROP_NOTIFIED_KEY = 'COOL_NOTIFIED_IDS';
 const PROP_TASKS_KEY = 'COOL_TASKS_LIST';
+const PROP_GRADES_KEY = 'COOL_GRADES_LIST';
 const PROP_PENDING_DATE_KEY = 'COOL_PENDING_PICKED_DATE';
 const PROP_LAST_CANVAS_SYNC = 'COOL_LAST_CANVAS_SYNC_MS';
 const PROP_LAST_MORNING_DATE = 'COOL_LAST_MORNING_PUSH_DATE';
@@ -411,6 +412,10 @@ function doPost(e) {
           saveTasks_(incoming.concat(manualTasks));
         }
 
+        if (Array.isArray(payload.grades)) {
+          saveGrades_(payload.grades);
+        }
+
         const stateResp = {
           status: 'SYNC_OK',
           last_morning_date: props.getProperty(PROP_LAST_MORNING_DATE) || '',
@@ -514,6 +519,12 @@ function handleTextMessage_(event) {
     const carousel = buildDashboardCarousel_(loadTasks_(), 'all');
     carousel.quickReply = buildQuickReplyBar_();
     replyRaw_(event.replyToken, [demoFlex, carousel]);
+    return;
+  }
+
+  if (['成績', '查成績', '分數', '成績總覽'].includes(lower)) {
+    const grades = loadGrades_();
+    replyRaw_(event.replyToken, [buildGradesListFlex_(grades)]);
     return;
   }
 
@@ -716,6 +727,35 @@ function handlePostback_(event) {
     return;
   }
 
+  if (action === 'grade_list') {
+    replyRaw_(event.replyToken, [buildGradesListFlex_(loadGrades_())]);
+    return;
+  }
+
+  if (action === 'sync_grades') {
+    const res = triggerGithubCoolCrawler_('grades');
+    replyRaw_(event.replyToken, [
+      { type: 'text', text: res.ok ? '🔄 正在為您同步最新成績與全班統計，約 45 秒後推播！' : res.message, quickReply: buildQuickReplyBar_() },
+    ]);
+    return;
+  }
+
+  if (action === 'grade_stats' || action === 'grade_reveal') {
+    const gid = params.gid || '';
+    const grades = loadGrades_();
+    const g = grades.find((item) => item.id === gid);
+    if (!g) {
+      replyRaw_(event.replyToken, [
+        { type: 'text', text: '⚠️ 找不到該筆成績紀錄，請點「🔄 立即同步最新成績」重新抓取。', quickReply: buildQuickReplyBar_() },
+      ]);
+      return;
+    }
+    const hasStats = g.stats && Object.keys(g.stats).length > 0;
+    const msg = action === 'grade_stats' && hasStats ? buildGradeBlindFlex_(g) : buildGradeRevealFlex_(g);
+    replyRaw_(event.replyToken, [msg]);
+    return;
+  }
+
   let tasks = loadTasks_();
   if (action === 'toggle' && taskId) {
     for (const t of tasks) {
@@ -759,6 +799,7 @@ function buildQuickReplyBar_() {
   return {
     items: [
       { type: 'action', action: { type: 'message', label: '📋 滑動總覽', text: '清單' } },
+      { type: 'action', action: { type: 'message', label: '🏆 查成績', text: '查成績' } },
       { type: 'action', action: { type: 'message', label: '🚀 立即爬 COOL', text: '立即爬' } },
       { type: 'action', action: { type: 'message', label: '📅 本月日曆', text: '日曆' } },
       { type: 'action', action: { type: 'message', label: '📝 只看作業', text: '作業' } },
@@ -1628,4 +1669,354 @@ function saveNotifiedIds_(idSet) {
     json = JSON.stringify(arr);
   }
   PropertiesService.getScriptProperties().setProperty(PROP_NOTIFIED_KEY, json);
+}
+
+
+function loadGrades_() {
+  const raw = PropertiesService.getScriptProperties().getProperty(PROP_GRADES_KEY);
+  if (!raw) return [];
+  try {
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveGrades_(grades) {
+  let arr = Array.isArray(grades) ? grades.slice(0, 25) : [];
+  let json = JSON.stringify(arr);
+  while (arr.length > 0 && Utilities.newBlob(json).getBytes().length > SAFE_PROP_BYTES) {
+    arr.pop();
+    json = JSON.stringify(arr);
+  }
+  PropertiesService.getScriptProperties().setProperty(PROP_GRADES_KEY, json);
+}
+
+function fmtNum_(v) {
+  if (v === null || v === undefined || v === '') return '-';
+  const n = Number(v);
+  if (isNaN(n)) return String(v);
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10);
+}
+
+function buildStatsBox_(stats, myScore) {
+  const cell = (label, val) => ({
+    type: 'box',
+    layout: 'vertical',
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    cornerRadius: '8px',
+    paddingAll: '10px',
+    contents: [
+      { type: 'text', text: label, size: 'xxs', color: '#64748B' },
+      { type: 'text', text: fmtNum_(val), size: 'lg', weight: 'bold', color: '#0F172A', margin: 'xs' },
+    ],
+  });
+
+  const contents = [
+    { type: 'text', text: '📊 分數詳細資料（全班分布）', size: 'xs', weight: 'bold', color: '#334155' },
+    { type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'sm', contents: [cell('平均分數', stats.mean), cell('中位數', stats.median)] },
+    { type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'sm', contents: [cell('最高分數', stats.max), cell('最低分數', stats.min)] },
+    { type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'sm', contents: [cell('第 3 四分位數 (Q3)', stats.upper_q), cell('第 1 四分位數 (Q1)', stats.lower_q)] },
+  ];
+
+  // 箱型圖進度條（需有 min < max 且 Q1/Q3）
+  const minV = Number(stats.min);
+  const maxV = Number(stats.max);
+  const q1 = Number(stats.lower_q);
+  const q3 = Number(stats.upper_q);
+  if (!isNaN(minV) && !isNaN(maxV) && maxV > minV && !isNaN(q1) && !isNaN(q3)) {
+    const span = maxV - minV;
+    const leftPct = Math.max(0, Math.min(95, Math.round(((q1 - minV) / span) * 100)));
+    const boxPct = Math.max(5, Math.min(100 - leftPct, Math.round(((q3 - q1) / span) * 100)));
+    const rightPct = Math.max(0, 100 - leftPct - boxPct);
+
+    if (myScore !== null && myScore !== undefined && !isNaN(Number(myScore))) {
+      const mePct = Math.max(2, Math.min(92, Math.round(((Number(myScore) - minV) / span) * 100)));
+      contents.push({
+        type: 'box',
+        layout: 'horizontal',
+        margin: 'md',
+        contents: [
+          { type: 'box', layout: 'vertical', flex: mePct, contents: [{ type: 'filler' }] },
+          { type: 'text', text: '▼ 你', size: 'xxs', weight: 'bold', color: '#DC2626', flex: 0 },
+          { type: 'box', layout: 'vertical', flex: Math.max(1, 100 - mePct), contents: [{ type: 'filler' }] },
+        ],
+      });
+    }
+
+    const barParts = [];
+    if (leftPct > 0) barParts.push({ type: 'box', layout: 'vertical', flex: leftPct, height: '6px', backgroundColor: '#CBD5E1', contents: [] });
+    barParts.push({ type: 'box', layout: 'vertical', flex: boxPct, height: '10px', backgroundColor: '#2D6A5B', cornerRadius: '4px', contents: [] });
+    if (rightPct > 0) barParts.push({ type: 'box', layout: 'vertical', flex: rightPct, height: '6px', backgroundColor: '#CBD5E1', contents: [] });
+
+    contents.push({
+      type: 'box',
+      layout: 'horizontal',
+      alignItems: 'center',
+      margin: myScore !== null && myScore !== undefined ? 'xs' : 'md',
+      contents: barParts,
+    });
+    contents.push({
+      type: 'box',
+      layout: 'horizontal',
+      margin: 'xs',
+      contents: [
+        { type: 'text', text: `最低 ${fmtNum_(minV)}`, size: 'xxs', color: '#64748B', flex: 1 },
+        { type: 'text', text: `Q1–Q3 [${fmtNum_(q1)}–${fmtNum_(q3)}]`, size: 'xxs', color: '#0F766E', weight: 'bold', align: 'center', flex: 2 },
+        { type: 'text', text: `最高 ${fmtNum_(maxV)}`, size: 'xxs', color: '#64748B', align: 'end', flex: 1 },
+      ],
+    });
+  }
+
+  return {
+    type: 'box',
+    layout: 'vertical',
+    backgroundColor: '#F8FAFC',
+    cornerRadius: '12px',
+    paddingAll: '12px',
+    margin: 'md',
+    contents: contents,
+  };
+}
+
+function buildGradesListFlex_(grades) {
+  const rows = [];
+  if (!grades || grades.length === 0) {
+    rows.push({
+      type: 'text',
+      text: '目前尚無收錄的成績資料。\n請點下方「🔄 立即同步最新成績」從 NTU COOL 抓取！',
+      size: 'sm',
+      color: '#475569',
+      wrap: true,
+    });
+  } else {
+    grades.slice(0, 8).forEach((g, idx) => {
+      if (idx > 0) rows.push({ type: 'separator', margin: 'sm' });
+      const icon = g.cat === 'exam' ? '⚡' : '🏆';
+      const hasStats = g.stats && Object.keys(g.stats).length > 0;
+      rows.push({
+        type: 'box',
+        layout: 'horizontal',
+        alignItems: 'center',
+        margin: idx === 0 ? 'none' : 'sm',
+        spacing: 'sm',
+        contents: [
+          {
+            type: 'box',
+            layout: 'vertical',
+            flex: 3,
+            contents: [
+              { type: 'text', text: `${icon} ${g.title}`, size: 'sm', weight: 'bold', color: '#0F172A', wrap: true },
+              { type: 'text', text: `${g.course} ｜ 🕒 ${g.gradedDisplay || ''}${hasStats ? ' ｜ 含統計' : ''}`, size: 'xxs', color: '#64748B', wrap: true, margin: 'xs' },
+              { type: 'text', text: '🙈 成績隱藏中（點右側揭曉）', size: 'xxs', color: '#0F766E', margin: 'xs' },
+            ],
+          },
+          {
+            type: 'button',
+            style: 'primary',
+            color: '#2D6A5B',
+            height: 'sm',
+            flex: 2,
+            action: { type: 'postback', label: '統計/揭曉', data: `action=grade_stats&gid=${encodeURIComponent(g.id)}` },
+          },
+        ],
+      });
+    });
+  }
+
+  return {
+    type: 'flex',
+    altText: `🔒 近期成績總覽（防窺模式，共 ${grades.length} 筆）`,
+    quickReply: buildQuickReplyBar_(),
+    contents: {
+      type: 'bubble',
+      size: 'mega',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#2D6A5B',
+        paddingAll: '14px',
+        contents: [
+          { type: 'text', text: '🔒 近期成績總覽（防窺模式）', size: 'md', weight: 'bold', color: '#FFFFFF' },
+          { type: 'text', text: `已收錄 ${grades.length} 筆｜有統計者會先顯示全班統計，再決定是否揭曉分數`, size: 'xs', color: '#CCFBF1', wrap: true, margin: 'xs' },
+        ],
+      },
+      body: { type: 'box', layout: 'vertical', paddingAll: '12px', contents: rows },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        paddingAll: '10px',
+        contents: [
+          {
+            type: 'button',
+            style: 'primary',
+            color: '#3B6E6C',
+            height: 'sm',
+            action: { type: 'postback', label: '🔄 立即同步最新成績', data: 'action=sync_grades' },
+          },
+        ],
+      },
+    },
+  };
+}
+
+function buildGradeBlindFlex_(g) {
+  const ptsStr = g.pts ? fmtNum_(g.pts) : '100';
+  const bodyContents = [
+    {
+      type: 'box',
+      layout: 'horizontal',
+      backgroundColor: '#1E293B',
+      cornerRadius: '10px',
+      paddingAll: '12px',
+      justifyContent: 'center',
+      contents: [
+        { type: 'text', text: `🙈 你的成績仍隱藏中： ████ / ${ptsStr}`, size: 'sm', weight: 'bold', color: '#FDE047', align: 'center', wrap: true },
+      ],
+    },
+  ];
+  if (g.stats && Object.keys(g.stats).length > 0) {
+    bodyContents.push(buildStatsBox_(g.stats, null));
+  }
+
+  return {
+    type: 'flex',
+    altText: `📊 ${g.course} ${g.title} 全班分數統計（防窺模式）`,
+    quickReply: buildQuickReplyBar_(),
+    contents: {
+      type: 'bubble',
+      size: 'mega',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#334155',
+        paddingAll: '14px',
+        contents: [
+          { type: 'text', text: '📊 全班分數統計（防窺模式）', size: 'md', weight: 'bold', color: '#FFFFFF' },
+          { type: 'text', text: `${g.course} · ${g.title}`, size: 'xs', color: '#CBD5E1', margin: 'xs', wrap: true },
+        ],
+      },
+      body: { type: 'box', layout: 'vertical', paddingAll: '14px', contents: bodyContents },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '12px',
+        contents: [
+          {
+            type: 'button',
+            style: 'primary',
+            color: '#2D6A5B',
+            height: 'sm',
+            action: { type: 'postback', label: '👀 深呼吸完畢！揭曉我的成績', data: `action=grade_reveal&gid=${encodeURIComponent(g.id)}` },
+          },
+          {
+            type: 'button',
+            style: 'link',
+            height: 'sm',
+            action: { type: 'uri', label: '🔗 前往 NTU COOL 查看', uri: g.url || 'https://cool.ntu.edu.tw?openExternalBrowser=1' },
+          },
+        ],
+      },
+    },
+  };
+}
+
+function buildGradeRevealFlex_(g) {
+  const hasNum = g.score !== null && g.score !== undefined && !isNaN(Number(g.score));
+  const scoreNum = hasNum ? Number(g.score) : null;
+  const ptsNum = g.pts ? Number(g.pts) : null;
+  const pct = hasNum && ptsNum ? Math.max(0, Math.min(100, Math.round((scoreNum / ptsNum) * 100))) : null;
+  const scoreDisplay = hasNum ? (ptsNum ? `${fmtNum_(scoreNum)} / ${fmtNum_(ptsNum)}` : fmtNum_(scoreNum)) : (g.grade || '已批改（未公開）');
+
+  let comment = '';
+  const st = g.stats || {};
+  if (hasNum && st.mean !== undefined) {
+    const diff = Math.round((scoreNum - Number(st.mean)) * 10) / 10;
+    const diffStr = diff >= 0 ? `高於全班平均 +${diff}` : `低於全班平均 ${diff}`;
+    if (st.upper_q !== undefined && scoreNum >= Number(st.upper_q)) comment = `🔥 達前標 (Q3) 以上（${diffStr}）`;
+    else if (st.median !== undefined && scoreNum >= Number(st.median)) comment = `👍 達中位數以上（${diffStr}）`;
+    else comment = `💪 繼續加油（${diffStr}）`;
+  }
+
+  const scoreCardContents = [
+    {
+      type: 'box',
+      layout: 'horizontal',
+      contents: [
+        { type: 'text', text: g.course, size: 'xs', weight: 'bold', color: '#2563EB', flex: 3 },
+        { type: 'text', text: pct !== null ? `${pct}%` : '', size: 'xs', weight: 'bold', color: '#2563EB', align: 'end', flex: 1 },
+      ],
+    },
+    { type: 'text', text: g.title, size: 'sm', weight: 'bold', color: '#0F172A', margin: 'xs', wrap: true },
+    { type: 'text', text: scoreDisplay, size: 'xxl', weight: 'bold', color: '#0F172A', margin: 'sm' },
+  ];
+
+  if (pct !== null) {
+    scoreCardContents.push({
+      type: 'box',
+      layout: 'horizontal',
+      height: '6px',
+      backgroundColor: '#E2E8F0',
+      cornerRadius: '3px',
+      margin: 'sm',
+      contents: [
+        { type: 'box', layout: 'vertical', flex: Math.max(1, pct), backgroundColor: '#2563EB', cornerRadius: '3px', contents: [] },
+        ...(pct < 100 ? [{ type: 'box', layout: 'vertical', flex: 100 - pct, contents: [] }] : []),
+      ],
+    });
+  }
+  if (comment) scoreCardContents.push({ type: 'text', text: comment, size: 'xs', weight: 'bold', color: '#1D4ED8', margin: 'sm', wrap: true });
+  if (g.gradedDisplay) scoreCardContents.push({ type: 'text', text: `🕒 評分時間：${g.gradedDisplay}`, size: 'xxs', color: '#64748B', margin: 'xs' });
+
+  const bodyContents = [
+    { type: 'box', layout: 'vertical', backgroundColor: '#F8FAFC', cornerRadius: '12px', paddingAll: '14px', contents: scoreCardContents },
+  ];
+  if (Object.keys(st).length > 0) {
+    bodyContents.push(buildStatsBox_(st, scoreNum));
+  }
+
+  return {
+    type: 'flex',
+    altText: `🏆 成績揭曉：${g.course} ${g.title} ${scoreDisplay}`,
+    quickReply: buildQuickReplyBar_(),
+    contents: {
+      type: 'bubble',
+      size: 'mega',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#1D4ED8',
+        paddingAll: '14px',
+        contents: [
+          { type: 'text', text: '🏆 成績揭曉', size: 'md', weight: 'bold', color: '#FFFFFF' },
+          { type: 'text', text: `${g.course} · 個人成績與分數詳細資料`, size: 'xs', color: '#DBEAFE', margin: 'xs', wrap: true },
+        ],
+      },
+      body: { type: 'box', layout: 'vertical', paddingAll: '14px', contents: bodyContents },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '12px',
+        contents: [
+          {
+            type: 'button',
+            style: 'primary',
+            color: '#2D6A5B',
+            height: 'sm',
+            action: { type: 'uri', label: '🔗 前往 NTU COOL 查看詳情', uri: g.url || 'https://cool.ntu.edu.tw?openExternalBrowser=1' },
+          },
+          {
+            type: 'button',
+            style: 'secondary',
+            height: 'sm',
+            action: { type: 'postback', label: '🔒 查看其他成績（防窺清單）', data: 'action=grade_list' },
+          },
+        ],
+      },
+    },
+  };
 }
