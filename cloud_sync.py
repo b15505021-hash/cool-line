@@ -227,8 +227,12 @@ def _fmt_score(val: Any) -> str:
 
 def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[dict[str, Any]]:
     """登入 NTU COOL 抓取最近 hours 小時內已批改並公開的成績與全班統計。"""
-    ensure_cool_session_ready()
-    courses = scraper.fetch_active_courses()
+    try:
+        courses = scraper.fetch_active_courses()
+    except scraper.SessionExpiredError:
+        logger.info("Session 無效或尚未登入，啟動 Playwright 自動登入台大 SSO...")
+        auth_helper.refresh_cool_cookie()
+        courses = scraper.fetch_active_courses()
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     graded_items: list[dict[str, Any]] = []
 
