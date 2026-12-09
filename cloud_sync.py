@@ -236,7 +236,7 @@ def fetch_recent_graded_submissions(hours: int = 36) -> list[dict[str, Any]]:
         cid = course["id"]
         cname = course.get("name", f"課程 {cid}")
         assignments = scraper._cool_get_json(
-            f"{config.COOL_API_BASE_URL}/courses/{cid}/assignments?include[]=submission&per_page=50",
+            f"{config.COOL_API_BASE_URL}/courses/{cid}/assignments?include[]=submission&include[]=score_statistics&per_page=50",
             allow_disabled_tab=True,
         )
         if not isinstance(assignments, list):
@@ -259,6 +259,22 @@ def fetch_recent_graded_submissions(hours: int = 36) -> list[dict[str, Any]]:
                 score_text = f"成績：{grade}"
             else:
                 score_text = "已批改（成績未公開或僅有評語）"
+
+            stats = a.get("score_statistics") or {}
+            stat_parts: list[str] = []
+            if stats.get("mean") is not None:
+                stat_parts.append(f"平均 {_fmt_score(stats['mean'])}")
+            if stats.get("median") is not None:
+                stat_parts.append(f"中位數(PR50) {_fmt_score(stats['median'])}")
+            if stats.get("upper_q") is not None:
+                stat_parts.append(f"PR75 {_fmt_score(stats['upper_q'])}")
+            if stats.get("lower_q") is not None:
+                stat_parts.append(f"PR25 {_fmt_score(stats['lower_q'])}")
+            if stats.get("max") is not None and stats.get("min") is not None:
+                stat_parts.append(f"最高/低 {_fmt_score(stats['max'])}/{_fmt_score(stats['min'])}")
+
+            if stat_parts:
+                score_text += "\n📊 " + "｜".join(stat_parts)
 
             graded_items.append(
                 {
