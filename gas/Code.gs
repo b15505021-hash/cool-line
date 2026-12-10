@@ -461,11 +461,34 @@ function handleTextMessage_(event) {
   const pendingIso = props.getProperty(PROP_PENDING_DATE_KEY);
   if (
     pendingIso &&
-    !['清單', '作業', '考試', '日曆', '月曆', '同步', '新增', '取消', '本週', '本週戰況', '未來7天', '成績', '查成績', '分數', '成績總覽'].includes(lower)
+    !['清單', '作業', '考試', '日曆', '月曆', '同步', '新增', '新增待辦', '取消', '本週', '本週戰況', '未來7天', '成績', '查成績', '分數', '成績總覽'].includes(lower)
   ) {
     const pickedCat = props.getProperty(PROP_PENDING_CAT_KEY);
     props.deleteProperty(PROP_PENDING_DATE_KEY);
     props.deleteProperty(PROP_PENDING_CAT_KEY);
+
+    if (pendingIso === 'WAIT_ONE_LINE') {
+      const parsed = parseManualTaskInput_(rawText);
+      const tasks = loadTasks_();
+      tasks.push({
+        id: `man_${Date.now()}`,
+        title: shortenTitle_(parsed.title),
+        category: parsed.category,
+        dueMs: parsed.dueMs,
+        dueDisplay: parsed.dueDisplay,
+        done: false,
+        url: 'https://cool.ntu.edu.tw',
+      });
+      saveTasks_(tasks);
+      replyDashboardSafe_(
+        event.replyToken,
+        tasks,
+        'all',
+        `✅ 已新增至【${getCategoryLabel_(parsed.category)}】：${shortenTitle_(parsed.title)}（⏰ ${parsed.dueDisplay}）`
+      );
+      return;
+    }
+
     const dt = new Date(pendingIso);
     const dueDisplay = Utilities.formatDate(dt, 'Asia/Taipei', 'MM/dd (EEE) HH:mm');
     const category = pickedCat === 'exam' || pickedCat === 'homework' ? pickedCat : classifyCategory_(rawText, '');
@@ -590,17 +613,22 @@ function handleTextMessage_(event) {
   }
 
   if (rawText.startsWith('新增') || rawText.startsWith('+')) {
-    const body = rawText.replace(/^(新增|\+)\s*/, '').trim();
+    const body = rawText.replace(/^(新增待辦|新增|\+)\s*/, '').trim();
     if (!body) {
-      const calFlex = {
-        type: 'flex',
-        altText: '選日期新增待辦',
-        contents: buildCalendarBubble_(loadTasks_(), new Date()),
-        quickReply: buildQuickReplyBar_(),
-      };
+      props.setProperty(PROP_PENDING_DATE_KEY, 'WAIT_ONE_LINE');
+      props.deleteProperty(PROP_PENDING_CAT_KEY);
       replyRaw_(event.replyToken, [
-        { type: 'text', text: '點下方「📅 選日期新增待辦」，或直接打「新增 11/28 14:00 微積分小考」：' },
-        calFlex,
+        {
+          type: 'text',
+          text:
+            '➕ 請直接輸入「日期 時間 項目 (作業/考試)」：\n\n' +
+            '📌 範例（時間未寫預設 23:59）：\n' +
+            '• 12/15 23:59 微積分作業 3\n' +
+            '• 12/18 14:00 物理 考試\n' +
+            '• 12/20 英文報告 作業\n\n' +
+            '（輸入「取消」可放棄）',
+          quickReply: buildQuickReplyBar_(),
+        },
       ]);
       return;
     }
@@ -1309,15 +1337,33 @@ function getCategoryLabel_(category) {
 
 function parseManualTaskInput_(text) {
   const now = new Date();
-  let dueMs = null, dueDisplay = '未指定時間', title = text;
-  const m = text.match(/^(?:(\d{4})[\/\-])?(\d{1,2})[\/\-](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?\s+(.+)$/);
+  let dueMs = null, dueDisplay = '未指定時間', title = (text || '').trim();
+  const m = title.match(/^(?:(\d{4})[\/\-])?(\d{1,2})[\/\-](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?\s+(.+)$/);
   if (m) {
-    const dt = new Date(m[1] ? Number(m[1]) : now.getFullYear(), Number(m[2]) - 1, Number(m[3]), m[4] ? Number(m[4]) : 23, m[5] ? Number(m[5]) : 59, 0);
+    let year = m[1] ? Number(m[1]) : now.getFullYear();
+    const month = Number(m[2]) - 1;
+    const day = Number(m[3]);
+    let dt = new Date(year, month, day, m[4] ? Number(m[4]) : 23, m[5] ? Number(m[5]) : 59, 0);
+    // 若未指定年份且該日期已過去超過半年，自動視為明年（如 12 月輸入 1/5）
+    if (!m[1] && now.getTime() - dt.getTime() > 180 * 86400 * 1000) {
+      dt = new Date(year + 1, month, day, m[4] ? Number(m[4]) : 23, m[5] ? Number(m[5]) : 59, 0);
+    }
     dueMs = dt.getTime();
     dueDisplay = Utilities.formatDate(dt, 'Asia/Taipei', 'MM/dd (EEE) HH:mm');
     title = m[6].trim();
   }
-  return { title: title, category: classifyCategory_(title, ''), dueMs: dueMs, dueDisplay: dueDisplay };
+
+  let cat = null;
+  const tailMatch = title.match(/[\s\(（]*(作業|考試)[\)）\s]*$/);
+  if (tailMatch) {
+    cat = tailMatch[1] === '考試' ? 'exam' : 'homework';
+    const stripped = title.slice(0, tailMatch.index).trim();
+    if (stripped) title = stripped;
+  } else {
+    cat = classifyCategory_(title, '');
+    if (cat === 'notice') cat = 'homework';
+  }
+  return { title: title, category: cat, dueMs: dueMs, dueDisplay: dueDisplay };
 }
 
 function syncIcsIntoTasks_(tasks) {

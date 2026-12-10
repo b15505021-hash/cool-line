@@ -14,7 +14,7 @@ import config
 
 logger = logging.getLogger(__name__)
 
-RICH_MENU_NAME = "COOL-LINE_RICH_MENU_V2"
+RICH_MENU_NAME = "COOL-LINE_RICH_MENU_V3"
 LINE_API_BASE = "https://api.line.me/v2/bot"
 LINE_DATA_API_BASE = "https://api-data.line.me/v2/bot"
 
@@ -96,7 +96,7 @@ RICH_MENU_HTML = """<!DOCTYPE html>
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
       </div>
       <div class="title">新增待辦</div>
-      <div class="sub">選日期・類型加入提醒</div>
+      <div class="sub">一句話快速加入提醒</div>
     </div>
     <div class="cell c3">
       <div class="icon-box">
@@ -183,12 +183,7 @@ def ensure_rich_menu(force: bool = False) -> str | None:
                 },
                 {
                     "bounds": {"x": 800, "y": 0, "width": 400, "height": 405},
-                    "action": {
-                        "type": "datetimepicker",
-                        "label": "新增待辦",
-                        "data": "action=pick_date",
-                        "mode": "datetime",
-                    },
+                    "action": {"type": "message", "label": "新增待辦", "text": "新增待辦"},
                 },
                 {
                     "bounds": {"x": 0, "y": 405, "width": 400, "height": 405},
