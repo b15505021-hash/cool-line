@@ -847,19 +847,21 @@ function triggerGithubCoolCrawler_(syncMode = 'all') {
 }
 
 function buildDashboardCarousel_(tasks, firstTab) {
-  const order = ['all', 'homework', 'exam', 'calendar'];
+  const order = ['all', 'homework', 'exam', 'calendar', 'grades'];
   if (firstTab && order.includes(firstTab) && firstTab !== 'all') {
     const rest = order.filter((x) => x !== firstTab);
     order.splice(0, order.length, firstTab, ...rest);
   }
 
-  const bubbles = order.map((tab) =>
-    tab === 'calendar' ? buildCalendarBubble_(tasks, new Date()) : buildChecklistBubble_(tasks, tab)
-  );
+  const bubbles = order.map((tab) => {
+    if (tab === 'calendar') return buildCalendarBubble_(tasks, new Date());
+    if (tab === 'grades') return buildGradesListFlex_(loadGrades_()).contents;
+    return buildChecklistBubble_(tasks, tab);
+  });
 
   return {
     type: 'flex',
-    altText: 'COOL-LINE 儀表板（左右滑動切換：全部／作業／考試／日曆）',
+    altText: 'COOL-LINE 儀表板（左右滑動切換：全部／作業／考試／日曆／成績）',
     contents: { type: 'carousel', contents: bubbles },
   };
 }
