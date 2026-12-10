@@ -26,6 +26,7 @@ const PROP_NOTIFIED_KEY = 'COOL_NOTIFIED_IDS';
 const PROP_TASKS_KEY = 'COOL_TASKS_LIST';
 const PROP_GRADES_KEY = 'COOL_GRADES_LIST';
 const PROP_PENDING_DATE_KEY = 'COOL_PENDING_PICKED_DATE';
+const PROP_PENDING_CAT_KEY = 'COOL_PENDING_PICKED_CAT';
 const PROP_LAST_CANVAS_SYNC = 'COOL_LAST_CANVAS_SYNC_MS';
 const PROP_LAST_MORNING_DATE = 'COOL_LAST_MORNING_PUSH_DATE';
 const PROP_LAST_WEEKLY_DATE = 'COOL_LAST_WEEKLY_PUSH_DATE';
@@ -460,12 +461,14 @@ function handleTextMessage_(event) {
   const pendingIso = props.getProperty(PROP_PENDING_DATE_KEY);
   if (
     pendingIso &&
-    !['清單', '作業', '考試', '日曆', '月曆', '同步', '新增', '取消', '本週', '本週戰況', '未來7天'].includes(lower)
+    !['清單', '作業', '考試', '日曆', '月曆', '同步', '新增', '取消', '本週', '本週戰況', '未來7天', '成績', '查成績', '分數', '成績總覽'].includes(lower)
   ) {
+    const pickedCat = props.getProperty(PROP_PENDING_CAT_KEY);
     props.deleteProperty(PROP_PENDING_DATE_KEY);
+    props.deleteProperty(PROP_PENDING_CAT_KEY);
     const dt = new Date(pendingIso);
     const dueDisplay = Utilities.formatDate(dt, 'Asia/Taipei', 'MM/dd (EEE) HH:mm');
-    const category = classifyCategory_(rawText, '');
+    const category = pickedCat === 'exam' || pickedCat === 'homework' ? pickedCat : classifyCategory_(rawText, '');
     const tasks = loadTasks_();
     tasks.push({
       id: `man_${Date.now()}`,
@@ -484,6 +487,7 @@ function handleTextMessage_(event) {
 
   if (lower === '取消') {
     props.deleteProperty(PROP_PENDING_DATE_KEY);
+    props.deleteProperty(PROP_PENDING_CAT_KEY);
     replyRaw_(event.replyToken, [
       { type: 'text', text: '已取消本次新增。', quickReply: buildQuickReplyBar_() },
     ]);
@@ -702,14 +706,34 @@ function handlePostback_(event) {
 
   if (action === 'pick_date' && event.postback.params && event.postback.params.datetime) {
     const dt = new Date(event.postback.params.datetime + ':00+08:00');
-    PropertiesService.getScriptProperties().setProperty(PROP_PENDING_DATE_KEY, dt.toISOString());
+    const props = PropertiesService.getScriptProperties();
+    props.setProperty(PROP_PENDING_DATE_KEY, dt.toISOString());
+    props.deleteProperty(PROP_PENDING_CAT_KEY);
     const display = Utilities.formatDate(dt, 'Asia/Taipei', 'MM/dd (EEE) HH:mm');
+    replyRaw_(event.replyToken, [buildPickCategoryFlex_(display)]);
+    return;
+  }
+
+  if (action === 'pick_cat' && params.cat) {
+    const props = PropertiesService.getScriptProperties();
+    props.setProperty(PROP_PENDING_CAT_KEY, params.cat);
+    const label = params.cat === 'exam' ? '⚡ 考試／小考' : '📝 作業／報告';
     replyRaw_(event.replyToken, [
       {
         type: 'text',
-        text: `📅 已選時間：${display}\n請直接輸入「事項名稱」（例如：微積分小考），輸入「取消」可放棄。`,
+        text: `✅ 已選擇【${label}】\n請直接輸入事項名稱（例如：微積分第 3 次作業），輸入「取消」可放棄。`,
         quickReply: buildQuickReplyBar_(),
       },
+    ]);
+    return;
+  }
+
+  if (action === 'cancel_add') {
+    const props = PropertiesService.getScriptProperties();
+    props.deleteProperty(PROP_PENDING_DATE_KEY);
+    props.deleteProperty(PROP_PENDING_CAT_KEY);
+    replyRaw_(event.replyToken, [
+      { type: 'text', text: '已取消本次新增。', quickReply: buildQuickReplyBar_() },
     ]);
     return;
   }
@@ -729,6 +753,11 @@ function handlePostback_(event) {
 
   if (action === 'grade_list') {
     replyRaw_(event.replyToken, [buildGradesListFlex_(loadGrades_())]);
+    return;
+  }
+
+  if (action === 'grade_reveal_all') {
+    replyRaw_(event.replyToken, [buildGradesRevealAllFlex_(loadGrades_())]);
     return;
   }
 
@@ -1849,8 +1878,20 @@ function buildGradesListFlex_(grades) {
       footer: {
         type: 'box',
         layout: 'vertical',
+        spacing: 'sm',
         paddingAll: '10px',
         contents: [
+          ...(grades && grades.length > 0
+            ? [
+                {
+                  type: 'button',
+                  style: 'primary',
+                  color: '#1D4ED8',
+                  height: 'sm',
+                  action: { type: 'postback', label: '👀 一鍵揭曉全部成績', data: 'action=grade_reveal_all' },
+                },
+              ]
+            : []),
           {
             type: 'button',
             style: 'primary',
@@ -2016,6 +2057,149 @@ function buildGradeRevealFlex_(g) {
             style: 'secondary',
             height: 'sm',
             action: { type: 'postback', label: '🔒 查看其他成績（防窺清單）', data: 'action=grade_list' },
+          },
+        ],
+      },
+    },
+  };
+}
+
+function buildPickCategoryFlex_(display) {
+  return {
+    type: 'flex',
+    altText: `📅 已選時間 ${display}，請選擇項目類型（作業／考試）`,
+    quickReply: buildQuickReplyBar_(),
+    contents: {
+      type: 'bubble',
+      size: 'kilo',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#0F766E',
+        paddingAll: '12px',
+        contents: [
+          { type: 'text', text: '➕ 新增個人待辦（步驟 2/3）', size: 'sm', weight: 'bold', color: '#FFFFFF' },
+          { type: 'text', text: `⏰ 期限：${display}`, size: 'xs', color: '#CCFBF1', margin: 'xs' },
+        ],
+      },
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        paddingAll: '14px',
+        spacing: 'sm',
+        contents: [
+          { type: 'text', text: '請選擇項目類型（或直接輸入名稱）：', size: 'xs', color: '#475569', wrap: true },
+          {
+            type: 'box',
+            layout: 'horizontal',
+            spacing: 'sm',
+            margin: 'sm',
+            contents: [
+              {
+                type: 'button',
+                style: 'primary',
+                color: '#2563EB',
+                height: 'sm',
+                flex: 1,
+                action: { type: 'postback', label: '📝 作業', data: 'action=pick_cat&cat=homework' },
+              },
+              {
+                type: 'button',
+                style: 'primary',
+                color: '#D97706',
+                height: 'sm',
+                flex: 1,
+                action: { type: 'postback', label: '⚡ 考試', data: 'action=pick_cat&cat=exam' },
+              },
+            ],
+          },
+          {
+            type: 'button',
+            style: 'link',
+            height: 'sm',
+            action: { type: 'postback', label: '❌ 取消新增', data: 'action=cancel_add' },
+          },
+        ],
+      },
+    },
+  };
+}
+
+function buildGradesRevealAllFlex_(grades) {
+  const rows = [];
+  if (!grades || grades.length === 0) {
+    rows.push({ type: 'text', text: '目前尚無收錄的成績資料。', size: 'sm', color: '#475569', wrap: true });
+  } else {
+    grades.slice(0, 10).forEach((g, idx) => {
+      if (idx > 0) rows.push({ type: 'separator', margin: 'sm' });
+      const hasNum = g.score !== null && g.score !== undefined && !isNaN(Number(g.score));
+      const scoreNum = hasNum ? Number(g.score) : null;
+      const ptsNum = g.pts ? Number(g.pts) : null;
+      const scoreText = hasNum ? (ptsNum ? `${fmtNum_(scoreNum)} / ${fmtNum_(ptsNum)}` : fmtNum_(scoreNum)) : (g.grade || '已批改');
+      const pctText = hasNum && ptsNum ? ` (${Math.round((scoreNum / ptsNum) * 100)}%)` : '';
+      const st = g.stats || {};
+      const meanHint = hasNum && st.mean !== undefined ? ` ｜ 平均 ${fmtNum_(st.mean)}` : '';
+
+      rows.push({
+        type: 'box',
+        layout: 'horizontal',
+        alignItems: 'center',
+        margin: idx === 0 ? 'none' : 'sm',
+        spacing: 'sm',
+        action: { type: 'postback', label: '查看統計詳情', data: `action=grade_reveal&gid=${encodeURIComponent(g.id)}` },
+        contents: [
+          {
+            type: 'box',
+            layout: 'vertical',
+            flex: 3,
+            contents: [
+              { type: 'text', text: `${g.cat === 'exam' ? '⚡' : '🏆'} ${g.title}`, size: 'sm', weight: 'bold', color: '#0F172A', wrap: true },
+              { type: 'text', text: `${g.course}${meanHint}`, size: 'xxs', color: '#64748B', wrap: true, margin: 'xs' },
+            ],
+          },
+          {
+            type: 'box',
+            layout: 'vertical',
+            flex: 2,
+            alignItems: 'flex-end',
+            contents: [
+              { type: 'text', text: `${scoreText}${pctText}`, size: 'sm', weight: 'bold', color: '#1D4ED8', align: 'end', wrap: true },
+              { type: 'text', text: '點此看分布 ›', size: 'xxs', color: '#94A3B8', align: 'end', margin: 'xs' },
+            ],
+          },
+        ],
+      });
+    });
+  }
+
+  return {
+    type: 'flex',
+    altText: `🏆 近期成績一覽（全部已揭曉，共 ${grades.length} 筆）`,
+    quickReply: buildQuickReplyBar_(),
+    contents: {
+      type: 'bubble',
+      size: 'mega',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#1D4ED8',
+        paddingAll: '14px',
+        contents: [
+          { type: 'text', text: '🏆 近期成績一覽（全部已揭曉）', size: 'md', weight: 'bold', color: '#FFFFFF' },
+          { type: 'text', text: `共 ${grades.length} 筆｜點任一列可看全班四分位數與箱型圖`, size: 'xs', color: '#DBEAFE', wrap: true, margin: 'xs' },
+        ],
+      },
+      body: { type: 'box', layout: 'vertical', paddingAll: '12px', contents: rows },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        paddingAll: '10px',
+        contents: [
+          {
+            type: 'button',
+            style: 'secondary',
+            height: 'sm',
+            action: { type: 'postback', label: '🔒 返回防窺清單', data: 'action=grade_list' },
           },
         ],
       },

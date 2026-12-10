@@ -14,7 +14,7 @@ import config
 
 logger = logging.getLogger(__name__)
 
-RICH_MENU_NAME = "COOL-LINE_RICH_MENU_V1"
+RICH_MENU_NAME = "COOL-LINE_RICH_MENU_V2"
 LINE_API_BASE = "https://api.line.me/v2/bot"
 LINE_DATA_API_BASE = "https://api-data.line.me/v2/bot"
 
@@ -82,21 +82,7 @@ RICH_MENU_HTML = """<!DOCTYPE html>
         <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="13" y2="16"/></svg>
       </div>
       <div class="title">滑動總覽</div>
-      <div class="sub">全部・作業・考試・日曆</div>
-    </div>
-    <div class="cell c2">
-      <div class="icon-box">
-        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><circle cx="12" cy="15" r="2"/></svg>
-      </div>
-      <div class="title">本月日曆</div>
-      <div class="sub">一覽整月死線分布</div>
-    </div>
-    <div class="cell c3">
-      <div class="icon-box">
-        <svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-      </div>
-      <div class="title">立即爬 COOL</div>
-      <div class="sub">手動喚醒雲端同步</div>
+      <div class="sub">全部・作業・考試・成績</div>
     </div>
     <div class="cell c4">
       <div class="icon-box">
@@ -110,14 +96,28 @@ RICH_MENU_HTML = """<!DOCTYPE html>
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
       </div>
       <div class="title">新增待辦</div>
-      <div class="sub">選日期加入個人提醒</div>
+      <div class="sub">選日期・類型加入提醒</div>
+    </div>
+    <div class="cell c3">
+      <div class="icon-box">
+        <svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+      </div>
+      <div class="title">立即爬 COOL</div>
+      <div class="sub">手動喚醒雲端同步</div>
+    </div>
+    <div class="cell c2">
+      <div class="icon-box">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><circle cx="12" cy="15" r="2"/></svg>
+      </div>
+      <div class="title">本月日曆</div>
+      <div class="sub">一覽整月死線分布</div>
     </div>
     <div class="cell c6">
       <div class="icon-box">
-        <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
       </div>
-      <div class="title">開啟 COOL</div>
-      <div class="sub">外部瀏覽器直達首頁</div>
+      <div class="title">查成績</div>
+      <div class="sub">防窺統計・一鍵揭曉</div>
     </div>
   </div>
 </body>
@@ -179,18 +179,10 @@ def ensure_rich_menu(force: bool = False) -> str | None:
                 },
                 {
                     "bounds": {"x": 400, "y": 0, "width": 400, "height": 405},
-                    "action": {"type": "message", "label": "本月日曆", "text": "日曆"},
-                },
-                {
-                    "bounds": {"x": 800, "y": 0, "width": 400, "height": 405},
-                    "action": {"type": "message", "label": "立即爬 COOL", "text": "立即爬 COOL"},
-                },
-                {
-                    "bounds": {"x": 0, "y": 405, "width": 400, "height": 405},
                     "action": {"type": "message", "label": "本週戰況", "text": "本週"},
                 },
                 {
-                    "bounds": {"x": 400, "y": 405, "width": 400, "height": 405},
+                    "bounds": {"x": 800, "y": 0, "width": 400, "height": 405},
                     "action": {
                         "type": "datetimepicker",
                         "label": "新增待辦",
@@ -199,12 +191,16 @@ def ensure_rich_menu(force: bool = False) -> str | None:
                     },
                 },
                 {
+                    "bounds": {"x": 0, "y": 405, "width": 400, "height": 405},
+                    "action": {"type": "message", "label": "立即爬 COOL", "text": "立即爬 COOL"},
+                },
+                {
+                    "bounds": {"x": 400, "y": 405, "width": 400, "height": 405},
+                    "action": {"type": "message", "label": "本月日曆", "text": "日曆"},
+                },
+                {
                     "bounds": {"x": 800, "y": 405, "width": 400, "height": 405},
-                    "action": {
-                        "type": "uri",
-                        "label": "開啟 NTU COOL",
-                        "uri": "https://cool.ntu.edu.tw/?openExternalBrowser=1",
-                    },
+                    "action": {"type": "message", "label": "查成績", "text": "查成績"},
                 },
             ],
         }
