@@ -396,8 +396,21 @@ function ensureTriggersInstalled_() {
   }
 }
 
-function buildTasksIcs_() {
-  const tasks = sortTasks_(loadTasks_()).filter((t) => !t.done && t.dueMs);
+function buildTasksIcs_(catFilter) {
+  let tasks = sortTasks_(loadTasks_()).filter((t) => !t.done && t.dueMs);
+  const filter = String(catFilter || '').toLowerCase();
+  let calName = 'NTU COOL 死線';
+  let calColor = '#2563EB';
+  if (filter === 'exam') {
+    tasks = tasks.filter((t) => t.category === 'exam');
+    calName = '⚡ NTU COOL 考試';
+    calColor = '#EF4444';
+  } else if (filter === 'homework' || filter === 'hw') {
+    tasks = tasks.filter((t) => t.category !== 'exam');
+    calName = '📝 NTU COOL 作業';
+    calColor = '#10B981';
+  }
+
   const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
   const fmtUtc = (ms) => Utilities.formatDate(new Date(ms), 'UTC', "yyyyMMdd'T'HHmmss'Z'");
   const nowUtc = fmtUtc(Date.now());
@@ -408,7 +421,9 @@ function buildTasksIcs_() {
     'PRODID:-//COOL-LINE//NTU COOL Deadlines//ZH',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    'X-WR-CALNAME:NTU COOL 死線',
+    `X-WR-CALNAME:${calName}`,
+    `X-APPLE-CALENDAR-COLOR:${calColor}`,
+    `COLOR:${calColor}`,
     'X-WR-TIMEZONE:Asia/Taipei',
     'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
     'X-PUBLISHED-TTL:PT1H',
@@ -447,7 +462,8 @@ function buildTasksIcs_() {
 function doGet(e) {
   ensureTriggersInstalled_();
   if (e && e.parameter && String(e.parameter.format || '').toLowerCase() === 'ics') {
-    return ContentService.createTextOutput(buildTasksIcs_()).setMimeType(ContentService.MimeType.ICAL);
+    const cat = e.parameter.cat || '';
+    return ContentService.createTextOutput(buildTasksIcs_(cat)).setMimeType(ContentService.MimeType.ICAL);
   }
   return HtmlService.createHtmlOutput(
     '<!DOCTYPE html><html><meta charset="utf-8"><body style="font-family:sans-serif;text-align:center;padding:48px;background:#f0fdf4;color:#14532d;">' +

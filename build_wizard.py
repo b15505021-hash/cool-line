@@ -1063,16 +1063,20 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <a class="btn btn-outline" id="linkRepo" href="#" target="_blank" rel="noopener">📦 前往我的 cool-line 倉庫 ↗</a>
         </div>
         <div style="margin-top:14px; padding:12px 14px; background:#ffffff; border:1px solid #86efac; border-radius:10px;">
-          <div style="font-weight:800; color:#166534; margin-bottom:6px;">📱 24 小時掛在 iPhone 鎖定畫面／桌布（行事曆訂閱）</div>
+          <div style="font-weight:800; color:#166534; margin-bottom:6px;">📱 24 小時掛在 iPhone 鎖定畫面／月曆（紅考・綠作分色訂閱）</div>
           <p style="margin:0 0 8px; font-size:12px; color:#475569;">
-            死線會在<strong>截止前 1 天自動掛上鎖定畫面</strong>，繳交或打勾完成後自動刪除：
+            分開訂閱兩條網址即可在 iPhone 行事曆顯示<strong>🔴 考試（紅）</strong>與<strong>🟢 作業（綠）</strong>，截止前 1 天自動掛上鎖定畫面、完成自動刪除：
           </p>
+          <div style="display:flex; gap:8px; align-items:center; margin-bottom:6px;">
+            <input type="text" id="icsExamUrl" readonly value="" style="flex:1; padding:7px 10px; border:1px solid #fca5a5; border-radius:8px; font-size:12px; background:#fef2f2; color:#991b1b;" />
+            <button type="button" class="btn btn-outline" id="btnCopyIcsExam" onclick="copyInputUrl('icsExamUrl','btnCopyIcsExam','🔴 複製考試(紅)')" style="white-space:nowrap;">🔴 複製考試(紅)</button>
+          </div>
           <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px;">
-            <input type="text" id="icsSubUrl" readonly value="" style="flex:1; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:12px; background:#f8fafc; color:#0f172a;" />
-            <button type="button" class="btn btn-success" id="btnCopyIcs" onclick="copyIcsSubUrl()" style="white-space:nowrap;">📋 複製訂閱網址</button>
+            <input type="text" id="icsHwUrl" readonly value="" style="flex:1; padding:7px 10px; border:1px solid #86efac; border-radius:8px; font-size:12px; background:#f0fdf4; color:#166534;" />
+            <button type="button" class="btn btn-outline" id="btnCopyIcsHw" onclick="copyInputUrl('icsHwUrl','btnCopyIcsHw','🟢 複製作業(綠)')" style="white-space:nowrap;">🟢 複製作業(綠)</button>
           </div>
           <p style="margin:0; font-size:12px; color:#64748b;">
-            iPhone 設定：打開「行事曆」App → 下方「行事曆」→「加入行事曆」→「加入已訂閱的行事曆」貼上網址 → 長按鎖定畫面加入「行事曆」小工具即可！
+            iPhone 設定：打開「行事曆」App → 下方「行事曆」→「加入行事曆」→「加入已訂閱的行事曆」分別貼上兩條網址即可（點訂閱旁的 ⓘ 可自由調整顏色）。
           </p>
         </div>
         <div style="margin-top:12px; font-weight:800;">📱 LINE 機器人常用指令速查：</div>
@@ -1196,24 +1200,25 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       el('quickUpdateModal').classList.toggle('open', !!open);
     }
 
-    async function copyIcsSubUrl() {
-      const icsUrl = (el('icsSubUrl').value || '').trim();
-      if (!icsUrl) return;
+    async function copyInputUrl(inputId, btnId, origLabel) {
+      const u = (el(inputId)?.value || '').trim();
+      if (!u) return;
       try {
-        await navigator.clipboard.writeText(icsUrl);
-        const btn = el('btnCopyIcs');
-        btn.textContent = '✅ 已複製訂閱網址！';
-        setTimeout(() => { btn.textContent = '📋 複製訂閱網址'; }, 3000);
+        await navigator.clipboard.writeText(u);
+        const btn = el(btnId);
+        btn.textContent = '✅ 已複製！';
+        setTimeout(() => { btn.textContent = origLabel; }, 2500);
       } catch (e) {
-        el('icsSubUrl').select();
+        el(inputId).select();
       }
     }
 
     function refreshIcsSubUrl() {
       const gasUrl = val('gasUrl').trim();
-      if (gasUrl && el('icsSubUrl')) {
-        el('icsSubUrl').value = gasUrl + (gasUrl.includes('?') ? '&' : '?') + 'format=ics';
-      }
+      if (!gasUrl) return;
+      const sep = gasUrl.includes('?') ? '&' : '?';
+      if (el('icsExamUrl')) el('icsExamUrl').value = gasUrl + sep + 'format=ics&cat=exam';
+      if (el('icsHwUrl')) el('icsHwUrl').value = gasUrl + sep + 'format=ics&cat=homework';
     }
 
     async function copyLatestCodeGs() {
