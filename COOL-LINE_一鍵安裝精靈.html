@@ -948,12 +948,25 @@
           <a class="btn btn-primary" id="linkActions" href="#" target="_blank" rel="noopener">👀 查看 GitHub Actions 紀錄 ↗</a>
           <a class="btn btn-outline" id="linkRepo" href="#" target="_blank" rel="noopener">📦 前往我的 cool-line 倉庫 ↗</a>
         </div>
+        <div style="margin-top:14px; padding:12px 14px; background:#ffffff; border:1px solid #86efac; border-radius:10px;">
+          <div style="font-weight:800; color:#166534; margin-bottom:6px;">📱 24 小時掛在 iPhone 鎖定畫面／桌布（行事曆訂閱）</div>
+          <p style="margin:0 0 8px; font-size:12px; color:#475569;">
+            死線會在<strong>截止前 1 天自動掛上鎖定畫面</strong>，繳交或打勾完成後自動刪除：
+          </p>
+          <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px;">
+            <input type="text" id="icsSubUrl" readonly value="" style="flex:1; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:12px; background:#f8fafc; color:#0f172a;" />
+            <button type="button" class="btn btn-success" id="btnCopyIcs" onclick="copyIcsSubUrl()" style="white-space:nowrap;">📋 複製訂閱網址</button>
+          </div>
+          <p style="margin:0; font-size:12px; color:#64748b;">
+            iPhone 設定：打開「行事曆」App → 下方「行事曆」→「加入行事曆」→「加入已訂閱的行事曆」貼上網址 → 長按鎖定畫面加入「行事曆」小工具即可！
+          </p>
+        </div>
         <div style="margin-top:12px; font-weight:800;">📱 LINE 機器人常用指令速查：</div>
         <div class="cmd-grid">
-          <div class="cmd-item">傳送 <code>清單</code> → 一次滑動看【全部｜作業｜考試｜日曆】</div>
-          <div class="cmd-item">傳送 <code>今天</code> / <code>本週</code> / <code>課名</code> → 快速篩選作業</div>
+          <div class="cmd-item">傳送 <code>清單</code> → 一次滑動看【全部｜作業｜考試｜日曆｜成績】</div>
+          <div class="cmd-item">傳送 <code>查成績</code> → 近 7 天防窺成績總覽＋全班分布＋一鍵揭曉</div>
+          <div class="cmd-item">點選 <code>新增待辦</code> → 一句話輸入「日期 時間 項目」立即加入</div>
           <div class="cmd-item">點選 <code>🚀 立即爬 COOL</code> → 交完作業隨時手動立即同步</div>
-          <div class="cmd-item">傳送 <code>demo</code> → 立刻預覽突襲小考紅色緊急警報</div>
         </div>
       </div>
 
@@ -1026,6 +1039,9 @@
         <p style="margin:8px 0 0; font-size:12px; color:#64748b;">
           貼上步驟：打開你的專案 → <code>Ctrl+A</code> 全選刪除 → <code>Ctrl+V</code> 貼上 → 右上角「部署 → 管理部署作業 → 編輯 (✏️) → 版本選 <b>建立新版本</b> → 部署」。
         </p>
+        <p style="margin:8px 0 0; font-size:12px; color:#0f766e;">
+          📱 <b>新功能提示：</b>更新後只要把您原本的 GAS <code>.../exec</code> 網址後面加上 <code>?format=ics</code>，就能訂閱進 iPhone 行事曆，在鎖定畫面 24 小時常駐顯示死線！
+        </p>
       </div>
     </div>
   </div>
@@ -1064,6 +1080,26 @@
         if (savedGh && !el('quGhToken').value) el('quGhToken').value = savedGh;
       }
       el('quickUpdateModal').classList.toggle('open', !!open);
+    }
+
+    async function copyIcsSubUrl() {
+      const icsUrl = (el('icsSubUrl').value || '').trim();
+      if (!icsUrl) return;
+      try {
+        await navigator.clipboard.writeText(icsUrl);
+        const btn = el('btnCopyIcs');
+        btn.textContent = '✅ 已複製訂閱網址！';
+        setTimeout(() => { btn.textContent = '📋 複製訂閱網址'; }, 3000);
+      } catch (e) {
+        el('icsSubUrl').select();
+      }
+    }
+
+    function refreshIcsSubUrl() {
+      const gasUrl = val('gasUrl').trim();
+      if (gasUrl && el('icsSubUrl')) {
+        el('icsSubUrl').value = gasUrl + (gasUrl.includes('?') ? '&' : '?') + 'format=ics';
+      }
     }
 
     async function copyLatestCodeGs() {
@@ -1683,6 +1719,7 @@
 
       const actionsUrl = `https://github.com/${owner}/cool-line/actions`;
       el('linkActions').href = actionsUrl;
+      refreshIcsSubUrl();
       el('linkFailActions').href = actionsUrl;
       el('linkRepo').href = `https://github.com/${owner}/cool-line`;
 
