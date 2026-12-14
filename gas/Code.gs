@@ -222,10 +222,10 @@ function sendDailyMorningBriefing() {
     return;
   }
 
-  // 若過去 2 小時內 GitHub Actions 剛跑過（已發過早安報平安或死線提醒），則不重複推播第二次！
-  const lastSyncMs = Number(props.getProperty(PROP_LAST_CANVAS_SYNC) || 0);
-  if (lastSyncMs > 0 && Date.now() - lastSyncMs < 2 * 3600 * 1000) {
-    Logger.log('GitHub Actions 剛發送過今日早報／報平安，略過重複早報。');
+  // 只認今日是否已實際發送過早報，不再因為剛同步過就誤跳過早報
+  const lastMorningDate = props.getProperty(PROP_LAST_MORNING_DATE);
+  if (lastMorningDate === todayStr) {
+    Logger.log('今日已發送過早報／早安報平安，略過重複發送。');
     return;
   }
 
@@ -328,7 +328,47 @@ function testLinePush() {
   Logger.log(ok ? '測試推播成功！' : '測試推播失敗，請檢查執行紀錄。');
 }
 
-const PROP_TRIGGERS_CHECKED = 'COOL_TRIGGERS_CHECKED_MS';
+const PROP_TRIGGERS_CHECKED = 'COOL_TRIGGERS_V2_CHECKED_MS';
+const PROP_LAST_NIGHT_DATE = 'COOL_LAST_NIGHT_PUSH_DATE';
+
+/**
+ * 排程 3（每晚 22 點）：睡前最後搶救提醒（今日截止尚未繳交項目）
+ */
+function sendNightDeadlineAlert() {
+  const tasks = loadTasks_();
+  const now = new Date();
+  const todayStr = Utilities.formatDate(now, 'Asia/Taipei', 'yyyy-MM-dd');
+  const todayLabel = Utilities.formatDate(now, 'Asia/Taipei', 'MM/dd (EEE)');
+  const props = PropertiesService.getScriptProperties();
+
+  if (props.getProperty(PROP_LAST_NIGHT_DATE) === todayStr) {
+    Logger.log('今日已發送過睡前搶救提醒，略過重複發送。');
+    return;
+  }
+
+  const dueToday = sortTasks_(tasks).filter((t) => {
+    if (t.done || !t.dueMs) return false;
+    return Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'yyyy-MM-dd') === todayStr && t.dueMs >= now.getTime();
+  });
+
+  if (dueToday.length === 0) {
+    Logger.log('今晚無尚未截止的今日任務，無須發送睡前搶救。');
+    return;
+  }
+
+  const alerts = dueToday.map((t) => ({
+    category: t.category === 'exam' ? 'exam' : 'homework',
+    type: getCategoryBadge_(t.category),
+    title: t.title,
+    dueText: Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm') + ' 截止',
+    detail: '🔥 今日死線即將到期，請盡快至 NTU COOL 確認繳交！',
+  }));
+
+  props.setProperty(PROP_LAST_NIGHT_DATE, todayStr);
+  const flex = buildAlertFlexMessage_(alerts, `🔥 睡前搶救提醒（${todayLabel}）`);
+  flex.quickReply = buildQuickReplyBar_();
+  pushLineMessages_([flex]);
+}
 
 /**
  * 自動建立必要排程觸發條件（免手動設定 GAS 鬧鐘！）
@@ -346,6 +386,9 @@ function ensureTriggersInstalled_() {
     }
     if (!existing.includes('sendDailyMorningBriefing')) {
       ScriptApp.newTrigger('sendDailyMorningBriefing').timeBased().everyDays(1).atHour(8).create();
+    }
+    if (!existing.includes('sendNightDeadlineAlert')) {
+      ScriptApp.newTrigger('sendNightDeadlineAlert').timeBased().everyDays(1).atHour(22).create();
     }
     props.setProperty(PROP_TRIGGERS_CHECKED, String(Date.now()));
   } catch (err) {
@@ -1873,6 +1916,16 @@ function buildGradesListFlex_(grades) {
       if (idx > 0) rows.push({ type: 'separator', margin: 'sm' });
       const icon = g.cat === 'exam' ? '⚡' : '🏆';
       const hasStats = g.stats && Object.keys(g.stats).length > 0;
+      const hasResult = (g.score !== null && g.score !== undefined && !isNaN(Number(g.score))) || Boolean(g.grade);
+      const statusText = hasResult
+        ? '🙈 成績隱藏中（點右側揭曉）'
+        : hasStats
+          ? '⏳ 已批改但未有成績（可看統計）'
+          : '⏳ 已批改但未有成績';
+      const statusColor = hasResult ? '#0F766E' : '#64748B';
+      const btnLabel = hasResult ? '統計/揭曉' : hasStats ? '查看統計' : '查看詳情';
+      const btnColor = hasResult ? '#2D6A5B' : '#64748B';
+
       rows.push({
         type: 'box',
         layout: 'horizontal',
@@ -1887,16 +1940,16 @@ function buildGradesListFlex_(grades) {
             contents: [
               { type: 'text', text: `${icon} ${g.title}`, size: 'sm', weight: 'bold', color: '#0F172A', wrap: true },
               { type: 'text', text: `${g.course} ｜ 🕒 ${g.gradedDisplay || ''}${hasStats ? ' ｜ 含統計' : ''}`, size: 'xxs', color: '#64748B', wrap: true, margin: 'xs' },
-              { type: 'text', text: '🙈 成績隱藏中（點右側揭曉）', size: 'xxs', color: '#0F766E', margin: 'xs' },
+              { type: 'text', text: statusText, size: 'xxs', color: statusColor, wrap: true, margin: 'xs' },
             ],
           },
           {
             type: 'button',
             style: 'primary',
-            color: '#2D6A5B',
+            color: btnColor,
             height: 'sm',
             flex: 2,
-            action: { type: 'postback', label: '統計/揭曉', data: `action=grade_stats&gid=${encodeURIComponent(g.id)}` },
+            action: { type: 'postback', label: btnLabel, data: `action=grade_stats&gid=${encodeURIComponent(g.id)}` },
           },
         ],
       });
@@ -2018,7 +2071,7 @@ function buildGradeRevealFlex_(g) {
   const scoreNum = hasNum ? Number(g.score) : null;
   const ptsNum = g.pts ? Number(g.pts) : null;
   const pct = hasNum && ptsNum ? Math.max(0, Math.min(100, Math.round((scoreNum / ptsNum) * 100))) : null;
-  const scoreDisplay = hasNum ? (ptsNum ? `${fmtNum_(scoreNum)} / ${fmtNum_(ptsNum)}` : fmtNum_(scoreNum)) : (g.grade || '已批改（未公開）');
+  const scoreDisplay = hasNum ? (ptsNum ? `${fmtNum_(scoreNum)} / ${fmtNum_(ptsNum)}` : fmtNum_(scoreNum)) : (g.grade || '已批改但未有成績');
 
   let comment = '';
   const st = g.stats || {};
@@ -2036,7 +2089,7 @@ function buildGradeRevealFlex_(g) {
       layout: 'horizontal',
       contents: [
         { type: 'text', text: g.course, size: 'xs', weight: 'bold', color: '#2563EB', flex: 3 },
-        { type: 'text', text: pct !== null ? `${pct}%` : '', size: 'xs', weight: 'bold', color: '#2563EB', align: 'end', flex: 1 },
+        { type: 'text', text: pct !== null ? `${pct}%` : '未公開', size: 'xs', weight: 'bold', color: pct !== null ? '#2563EB' : '#64748B', align: 'end', flex: 1 },
       ],
     },
     { type: 'text', text: g.title, size: 'sm', weight: 'bold', color: '#0F172A', margin: 'xs', wrap: true },

@@ -424,10 +424,10 @@ def main() -> int:
         two_days_label = (now_taipei + timedelta(days=2)).strftime("%m/%d (%a)")
 
         is_manual = os.getenv("TRIGGER_EVENT") == "workflow_dispatch"
-        # 嚴格區分時段：排程若因 GitHub Actions 排隊飄移到下午（11:00～17:59），不再重發早安報平安
-        is_morning_window = 5 <= now_taipei.hour < 11
+        # 06:17 僅靜默同步資料進 GAS 讓 GAS 08:00 準時推播；若 08:00~17:59 尚未發送過今日早報則自動補發
+        is_morning_window = 8 <= now_taipei.hour < 18
         is_sunday_digest_window = now_taipei.weekday() == 6 and 18 <= now_taipei.hour < 21
-        is_night_window = now_taipei.hour >= 21
+        is_night_window = now_taipei.hour >= 22
 
         already_sent_morning = sync_state.get("last_morning_date") == today_iso
         already_sent_weekly = sync_state.get("last_weekly_date") == today_iso
