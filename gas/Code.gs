@@ -416,15 +416,17 @@ function buildTasksIcs_() {
 
   for (const t of tasks) {
     const endMs = Number(t.dueMs);
-    const startMs = endMs - 30 * 60 * 1000;
+    // 提前 1 天（24 小時）設為行程開始時間，讓 iPhone 鎖定畫面小工具提前一天就開始常駐顯示！
+    const startMs = endMs - 24 * 60 * 60 * 1000;
     const prefix = t.category === 'exam' ? '⚡考試' : '📝作業';
+    const dueTimeOnly = Utilities.formatDate(new Date(endMs), 'Asia/Taipei', 'MM/dd HH:mm');
     lines.push(
       'BEGIN:VEVENT',
       `UID:${esc(t.id)}@cool-line.ntu`,
       `DTSTAMP:${nowUtc}`,
       `DTSTART:${fmtUtc(startMs)}`,
       `DTEND:${fmtUtc(endMs)}`,
-      `SUMMARY:${esc(`[${prefix}] ${t.title}`)}`,
+      `SUMMARY:${esc(`[${prefix}] ${t.title} (${dueTimeOnly}截)`)}`,
       `DESCRIPTION:${esc(`截止時間：${t.dueDisplay || ''}\n前往繳交：${t.url || 'https://cool.ntu.edu.tw'}`)}`,
       `URL:${t.url || 'https://cool.ntu.edu.tw'}`,
       'BEGIN:VALARM',
