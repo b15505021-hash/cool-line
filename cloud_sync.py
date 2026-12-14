@@ -304,7 +304,7 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
             )
 
     if gradescope_scraper is not None:
-        for gs_g in gradescope_scraper.fetch_recent_gradescope_grades(limit=15):
+        for gs_g in gradescope_scraper.fetch_recent_gradescope_grades(days=max(1, hours // 24), limit=15):
             gs_g["_graded_ts"] = gs_g.get("gradedMs", 0) / 1000.0
             graded_items.append(gs_g)
 
@@ -360,6 +360,7 @@ def sync_to_gas_webhook(
                 "score": g["score"],
                 "pts": g["pts"],
                 "grade": g["grade"],
+                "gradedMs": g.get("gradedMs"),
                 "gradedDisplay": g["gradedDisplay"],
                 "url": g["url"],
                 "stats": g["stats"],
@@ -391,8 +392,8 @@ def main() -> int:
     try:
         sync_mode = os.getenv("SYNC_MODE", "all").strip().lower()
         if sync_mode == "grades":
-            graded_items = fetch_recent_graded_submissions(hours=24 * 60, limit=25)
-            logger.info("成績模式：共抓到 %d 筆已批改成績（含 60 天內紀錄）。", len(graded_items))
+            graded_items = fetch_recent_graded_submissions(hours=24 * 7, limit=20)
+            logger.info("成績模式：共抓到 %d 筆近 7 天已批改成績。", len(graded_items))
             sync_to_gas_webhook(None, grades=graded_items)
             if config.LINE_CHANNEL_ACCESS_TOKEN and config.LINE_USER_ID:
                 if graded_items:
@@ -422,7 +423,7 @@ def main() -> int:
         for t in tasks[:10]:
             logger.info(" - [%s] %s (%s)", t["category"], t["title"], t["dueDisplay"])
 
-        graded_items = fetch_recent_graded_submissions(hours=24 * 60, limit=25)
+        graded_items = fetch_recent_graded_submissions(hours=24 * 7, limit=20)
         sync_state = sync_to_gas_webhook(tasks, grades=graded_items)
 
         # 自動檢查並安裝 LINE 底部 6 格常駐圖文選單（若已是最新版會直接略過）

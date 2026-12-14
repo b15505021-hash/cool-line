@@ -1845,7 +1845,9 @@ function loadGrades_() {
   if (!raw) return [];
   try {
     const list = JSON.parse(raw);
-    return Array.isArray(list) ? list : [];
+    if (!Array.isArray(list)) return [];
+    const cutoff = Date.now() - 7 * 86400 * 1000;
+    return list.filter((g) => !g.gradedMs || Number(g.gradedMs) >= cutoff);
   } catch (e) {
     return [];
   }
@@ -2018,7 +2020,7 @@ function buildGradesListFlex_(grades) {
         paddingAll: '14px',
         contents: [
           { type: 'text', text: '🔒 近期成績總覽（防窺模式）', size: 'md', weight: 'bold', color: '#FFFFFF' },
-          { type: 'text', text: `已收錄 ${grades.length} 筆｜有統計者會先顯示全班統計，再決定是否揭曉分數`, size: 'xs', color: '#CCFBF1', wrap: true, margin: 'xs' },
+          { type: 'text', text: `近 7 天共 ${grades.length} 筆（滿一週自動清除）｜有統計者會先顯示全班統計`, size: 'xs', color: '#CCFBF1', wrap: true, margin: 'xs' },
         ],
       },
       body: { type: 'box', layout: 'vertical', paddingAll: '12px', contents: rows },

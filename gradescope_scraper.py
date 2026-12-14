@@ -179,8 +179,8 @@ def fetch_unsubmitted_gradescope_tasks() -> list[dict[str, Any]]:
         return []
 
 
-def fetch_recent_gradescope_grades(limit: int = 15) -> list[dict[str, Any]]:
-    """登入 Gradescope，抓取所有已出分的作業／測驗成績（供防窺成績總覽使用）。"""
+def fetch_recent_gradescope_grades(days: int = 7, limit: int = 15) -> list[dict[str, Any]]:
+    """登入 Gradescope，抓取近 days 天內已出分的作業／測驗成績（供防窺成績總覽使用）。"""
     try:
         res = _login_session()
         if res is None:
@@ -190,6 +190,7 @@ def fetch_recent_gradescope_grades(limit: int = 15) -> list[dict[str, Any]]:
         grades: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         now_ms = int(config.get_taipei_now().timestamp() * 1000)
+        cutoff_ms = now_ms - days * 86400 * 1000
 
         for c_el in course_links:
             href = (c_el.get("href") or "").strip()
@@ -234,16 +235,16 @@ def fetch_recent_gradescope_grades(limit: int = 15) -> list[dict[str, Any]]:
                     else course_url
                 )
 
-                # 取日期供排序（優先截止時間，其次釋出時間）
+                # 取日期供排序（優先截止時間，其次釋出時間）；超過保留天數即略過
                 due_el = row.select_one("time.submissionTimeChart--dueDate") or row.select_one("time.submissionTimeChart--releaseDate")
                 dt = _parse_gs_due(due_el.get("datetime") if due_el else None)
-                if dt is not None:
-                    dt_tp = dt.astimezone(config.TAIPEI_TZ)
-                    graded_ms = int(dt_tp.timestamp() * 1000)
-                    graded_display = dt_tp.strftime("%m/%d (%a)")
-                else:
-                    graded_ms = now_ms - 86400 * 1000 * 30
-                    graded_display = "Gradescope"
+                if dt is None:
+                    continue
+                dt_tp = dt.astimezone(config.TAIPEI_TZ)
+                graded_ms = int(dt_tp.timestamp() * 1000)
+                if graded_ms < cutoff_ms:
+                    continue
+                graded_display = dt_tp.strftime("%m/%d (%a)")
 
                 slug = hashlib.md5(f"{cid}:{raw_title}".encode("utf-8")).hexdigest()[:10]
                 gid = f"gsg_{cid}_{slug}"
