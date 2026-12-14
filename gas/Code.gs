@@ -396,11 +396,57 @@ function ensureTriggersInstalled_() {
   }
 }
 
+function buildTasksIcs_() {
+  const tasks = sortTasks_(loadTasks_()).filter((t) => !t.done && t.dueMs);
+  const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  const fmtUtc = (ms) => Utilities.formatDate(new Date(ms), 'UTC', "yyyyMMdd'T'HHmmss'Z'");
+  const nowUtc = fmtUtc(Date.now());
+
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//COOL-LINE//NTU COOL Deadlines//ZH',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'X-WR-CALNAME:NTU COOL 死線',
+    'X-WR-TIMEZONE:Asia/Taipei',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
+    'X-PUBLISHED-TTL:PT1H',
+  ];
+
+  for (const t of tasks) {
+    const endMs = Number(t.dueMs);
+    const startMs = endMs - 30 * 60 * 1000;
+    const prefix = t.category === 'exam' ? '⚡考試' : '📝作業';
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${esc(t.id)}@cool-line.ntu`,
+      `DTSTAMP:${nowUtc}`,
+      `DTSTART:${fmtUtc(startMs)}`,
+      `DTEND:${fmtUtc(endMs)}`,
+      `SUMMARY:${esc(`[${prefix}] ${t.title}`)}`,
+      `DESCRIPTION:${esc(`截止時間：${t.dueDisplay || ''}\n前往繳交：${t.url || 'https://cool.ntu.edu.tw'}`)}`,
+      `URL:${t.url || 'https://cool.ntu.edu.tw'}`,
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'TRIGGER:-PT2H',
+      `DESCRIPTION:${esc(`2 小時後截止：${t.title}`)}`,
+      'END:VALARM',
+      'END:VEVENT'
+    );
+  }
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n');
+}
+
 /**
- * 瀏覽器直接開啟 /exec 網址時的友善健康檢查頁（並順手自動安裝排程鬧鐘）
+ * 瀏覽器直接開啟 /exec 網址時的友善健康檢查頁（支援 ?format=ics 輸出 iPhone 行事曆訂閱）
  */
-function doGet() {
+function doGet(e) {
   ensureTriggersInstalled_();
+  if (e && e.parameter && String(e.parameter.format || '').toLowerCase() === 'ics') {
+    return ContentService.createTextOutput(buildTasksIcs_()).setMimeType(ContentService.MimeType.ICAL);
+  }
   return HtmlService.createHtmlOutput(
     '<!DOCTYPE html><html><meta charset="utf-8"><body style="font-family:sans-serif;text-align:center;padding:48px;background:#f0fdf4;color:#14532d;">' +
       '<h1>✅ COOL-LINE 雲端部署成功！</h1>' +
