@@ -20,6 +20,11 @@ try:
 except ImportError:
     webwork_scraper = None  # type: ignore[assignment]
 
+try:
+    import gradescope_scraper
+except ImportError:
+    gradescope_scraper = None  # type: ignore[assignment]
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -209,6 +214,8 @@ def fetch_unsubmitted_tasks() -> tuple[list[dict[str, Any]], list[dict[str, Any]
 
     if webwork_scraper is not None:
         unsubmitted.extend(webwork_scraper.fetch_unsubmitted_webwork_tasks())
+    if gradescope_scraper is not None:
+        unsubmitted.extend(gradescope_scraper.fetch_unsubmitted_gradescope_tasks())
 
     unsubmitted.sort(key=lambda x: x["dueMs"])
     # 講義／檔案上傳不發送通知，保留空清單維持回傳格式相容

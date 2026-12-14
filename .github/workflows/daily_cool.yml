@@ -58,6 +58,8 @@ jobs:
           WEBWORK_URL: ${{ secrets.WEBWORK_URL }}
           WEBWORK_USER: ${{ secrets.WEBWORK_USER }}
           WEBWORK_PASSWORD: ${{ secrets.WEBWORK_PASSWORD }}
+          GRADESCOPE_EMAIL: ${{ secrets.GRADESCOPE_EMAIL }}
+          GRADESCOPE_PASSWORD: ${{ secrets.GRADESCOPE_PASSWORD }}
           TRIGGER_EVENT: ${{ github.event_name }}
           SYNC_MODE: ${{ github.event.inputs.sync_mode || 'all' }}
         run: python cloud_sync.py
