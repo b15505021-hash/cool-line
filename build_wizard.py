@@ -34,6 +34,8 @@ REPO_FILE_WHITELIST: list[str] = [
     "rich_menu.py",
     "auth_helper.py",
     "cloud_sync.py",
+    "webwork_scraper.py",
+    "gradescope_scraper.py",
     "app.py",
     "test_scraper.py",
     "demo_simulate.py",
@@ -986,6 +988,26 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
         <div class="field-msg" id="passwordMsg"></div>
       </div>
+
+      <details style="margin:14px 0; padding:12px 14px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px;">
+        <summary style="cursor:pointer; font-weight:700; font-size:14px; color:#0f172a;">🧩 選填加裝：WeBWorK 與 Gradescope 自動同步（沒有用到請直接略過）</summary>
+        <p style="margin:8px 0 10px; font-size:12px; color:#475569;">若您有修微積分等課程，可在此一併填入帳密（同樣於本機加密直傳您的私人 GitHub Secrets，不留存於電腦）；留空則自動略過。</p>
+        <div style="display:grid; gap:8px; margin-bottom:12px;">
+          <strong style="font-size:13px; color:#1e40af;">📐 WeBWorK（選填）</strong>
+          <input type="text" id="optWwUrl" placeholder="WeBWorK 課程網址（例：http://webwork.math.ntu.edu.tw/webwork2/課程代號/）" autocomplete="off" style="padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="optWwUser" placeholder="WeBWorK 帳號（通常為學號）" autocomplete="off" style="flex:1; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+            <input type="password" id="optWwPass" placeholder="WeBWorK 密碼" autocomplete="off" style="flex:1; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+          </div>
+        </div>
+        <div style="display:grid; gap:8px;">
+          <strong style="font-size:13px; color:#0f766e;">📊 Gradescope 作業與成績（選填）</strong>
+          <div style="display:flex; gap:8px;">
+            <input type="email" id="optGsEmail" placeholder="Gradescope Email（例：b12345678@ntu.edu.tw）" autocomplete="off" style="flex:1; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+            <input type="password" id="optGsPass" placeholder="Gradescope 密碼" autocomplete="off" style="flex:1; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+          </div>
+        </div>
+      </details>
 
       <div class="field">
         <label><span>GitHub 倉庫隱私權（維持預設即可）</span></label>
@@ -2028,14 +2050,26 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         await pushRepoFilesToGitHub(ghToken, owner, 'cool-line', branch, 'feat: deploy COOL-LINE bot via setup wizard v2', appendLog);
         appendLog('  ✅ 主程式與每日自動排程上傳完成！', 'ok');
 
-        appendLog('▶ [4/5] 本機加密並寫入 5 組 GitHub Secrets...', 'info');
-        await uploadSecretsList(ghToken, owner, [
+        const secretsToUpload = [
           ['NTU_STUDENT_ID', studentId],
           ['NTU_PASSWORD', studentPassword],
           ['LINE_CHANNEL_ACCESS_TOKEN', lineToken],
           ['LINE_USER_ID', lineUserId],
           ['GAS_WEBHOOK_URL', gasUrl]
-        ]);
+        ];
+        const geminiKeyVal = val('geminiKey').trim();
+        if (geminiKeyVal) secretsToUpload.push(['GEMINI_API_KEY', geminiKeyVal]);
+        const wwUrl = val('optWwUrl').trim(), wwUser = val('optWwUser').trim(), wwPass = val('optWwPass');
+        if (wwUrl && wwUser && wwPass) {
+          secretsToUpload.push(['WEBWORK_URL', wwUrl], ['WEBWORK_USER', wwUser], ['WEBWORK_PASSWORD', wwPass]);
+        }
+        const gsEmail = val('optGsEmail').trim(), gsPass = val('optGsPass');
+        if (gsEmail && gsPass) {
+          secretsToUpload.push(['GRADESCOPE_EMAIL', gsEmail], ['GRADESCOPE_PASSWORD', gsPass]);
+        }
+
+        appendLog(`▶ [4/5] 本機加密並寫入 ${secretsToUpload.length} 組 GitHub Secrets...`, 'info');
+        await uploadSecretsList(ghToken, owner, secretsToUpload);
 
         appendLog('▶ [5/5] 啟動首次雲端爬蟲測試並即時監看結果...', 'info');
         await sleep(2000);

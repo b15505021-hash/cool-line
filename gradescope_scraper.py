@@ -1,6 +1,6 @@
-"""個人專用 Gradescope 未繳交作業爬蟲模組（不納入朋友分享包）。
+"""可選配 Gradescope 未繳交作業與成績爬蟲模組。
 
-從環境變數讀取：
+從環境變數讀取（皆為選填）：
   - GRADESCOPE_EMAIL
   - GRADESCOPE_PASSWORD
 
@@ -26,13 +26,13 @@ logger = logging.getLogger(__name__)
 
 GRADESCOPE_BASE = "https://www.gradescope.com"
 _UNSUBMITTED_MARKERS = ("沒有作答內容", "no submission")
+_SCORE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)")
 
 
 def _parse_gs_due(raw: str | None) -> datetime | None:
     if not raw:
         return None
     s = raw.strip()
-    # 格式例如：2026-12-14 23:59:00 +0800 或 ISO 8601
     for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%dT%H:%M:%S%z"):
         try:
             return datetime.strptime(s, fmt)
@@ -50,12 +50,12 @@ def _short_course_label(raw_name: str) -> str:
     return (first or "Gradescope")[:12]
 
 
-def fetch_unsubmitted_gradescope_tasks() -> list[dict[str, Any]]:
-    """登入 Gradescope，抓取尚未繳交且尚未過期的作業／測驗。"""
+def _login_session() -> tuple[requests.Session, list[Any]] | None:
+    """登入 Gradescope 並回傳 (Session, courseBox 連結清單)；未設帳密或失敗時回傳 None。"""
     email = os.getenv("GRADESCOPE_EMAIL", "").strip()
     password = os.getenv("GRADESCOPE_PASSWORD", "").strip()
     if not email or not password:
-        return []
+        return None
 
     sess = requests.Session()
     sess.headers.update(
@@ -67,34 +67,42 @@ def fetch_unsubmitted_gradescope_tasks() -> list[dict[str, Any]]:
         }
     )
 
+    login_page = sess.get(f"{GRADESCOPE_BASE}/login", timeout=15)
+    login_page.raise_for_status()
+    soup = BeautifulSoup(login_page.text, "html.parser")
+    token_el = soup.find("input", {"name": "authenticity_token"})
+    if not token_el or not token_el.get("value"):
+        logger.warning("Gradescope 登入頁找不到 authenticity_token。")
+        return None
+
+    login_res = sess.post(
+        f"{GRADESCOPE_BASE}/login",
+        data={
+            "utf8": "✓",
+            "authenticity_token": token_el["value"],
+            "session[email]": email,
+            "session[password]": password,
+            "session[remember_me]": "1",
+            "commit": "Log In",
+        },
+        timeout=15,
+        allow_redirects=True,
+    )
+    if "/login" in login_res.url:
+        logger.warning("Gradescope 登入失敗，請檢查帳密是否正確。")
+        return None
+
+    acct_soup = BeautifulSoup(login_res.text, "html.parser")
+    return sess, acct_soup.select("a.courseBox")
+
+
+def fetch_unsubmitted_gradescope_tasks() -> list[dict[str, Any]]:
+    """登入 Gradescope，抓取尚未繳交且尚未過期的作業／測驗。"""
     try:
-        login_page = sess.get(f"{GRADESCOPE_BASE}/login", timeout=15)
-        login_page.raise_for_status()
-        soup = BeautifulSoup(login_page.text, "html.parser")
-        token_el = soup.find("input", {"name": "authenticity_token"})
-        if not token_el or not token_el.get("value"):
-            logger.warning("Gradescope 登入頁找不到 authenticity_token。")
+        res = _login_session()
+        if res is None:
             return []
-
-        login_res = sess.post(
-            f"{GRADESCOPE_BASE}/login",
-            data={
-                "utf8": "✓",
-                "authenticity_token": token_el["value"],
-                "session[email]": email,
-                "session[password]": password,
-                "session[remember_me]": "1",
-                "commit": "Log In",
-            },
-            timeout=15,
-            allow_redirects=True,
-        )
-        if "/login" in login_res.url:
-            logger.warning("Gradescope 登入失敗，請檢查帳密是否正確。")
-            return []
-
-        acct_soup = BeautifulSoup(login_res.text, "html.parser")
-        course_links = acct_soup.select("a.courseBox")
+        sess, course_links = res
 
         now_taipei = config.get_taipei_now()
         today_start = datetime(
@@ -167,5 +175,105 @@ def fetch_unsubmitted_gradescope_tasks() -> list[dict[str, Any]]:
         logger.info("Gradescope 共偵測到 %d 筆尚未繳交且未過期作業。", len(tasks))
         return tasks
     except Exception as exc:
-        logger.warning("抓取 Gradescope 失敗（略過，不影響 NTU COOL 主流程）：%s", exc)
+        logger.warning("抓取 Gradescope 作業失敗（略過，不影響 NTU COOL 主流程）：%s", exc)
+        return []
+
+
+def fetch_recent_gradescope_grades(limit: int = 15) -> list[dict[str, Any]]:
+    """登入 Gradescope，抓取所有已出分的作業／測驗成績（供防窺成績總覽使用）。"""
+    try:
+        res = _login_session()
+        if res is None:
+            return []
+        sess, course_links = res
+
+        grades: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        now_ms = int(config.get_taipei_now().timestamp() * 1000)
+
+        for c_el in course_links:
+            href = (c_el.get("href") or "").strip()
+            if not href.startswith("/courses/"):
+                continue
+            cid = href.rstrip("/").split("/")[-1]
+            short_el = c_el.select_one(".courseBox--shortname")
+            name_el = c_el.select_one(".courseBox--name")
+            raw_cname = (
+                (short_el.get_text(" ", strip=True) if short_el else "")
+                or (name_el.get_text(" ", strip=True) if name_el else "")
+                or f"Gradescope {cid}"
+            )
+            short_cname = _short_course_label(raw_cname)
+            course_url = f"{GRADESCOPE_BASE}{href}"
+
+            c_res = sess.get(course_url, timeout=15)
+            if c_res.status_code != 200:
+                continue
+            c_soup = BeautifulSoup(c_res.text, "html.parser")
+
+            for row in c_soup.select("#assignments-student-table tbody tr"):
+                th = row.select_one("th")
+                tds = row.select("td")
+                if not th or not tds:
+                    continue
+
+                raw_title = th.get_text(" ", strip=True)
+                status_text = tds[0].get_text(" ", strip=True)
+                m = _SCORE_RE.search(status_text)
+                if not m:
+                    continue
+
+                score_val = round(float(m.group(1)), 2)
+                pts_val = round(float(m.group(2)), 2)
+
+                # 取該列連結（若有個人作答/成績頁連結優先使用）
+                link_el = th.select_one("a")
+                item_url = (
+                    f"{GRADESCOPE_BASE}{link_el['href']}"
+                    if link_el and link_el.get("href", "").startswith("/")
+                    else course_url
+                )
+
+                # 取日期供排序（優先截止時間，其次釋出時間）
+                due_el = row.select_one("time.submissionTimeChart--dueDate") or row.select_one("time.submissionTimeChart--releaseDate")
+                dt = _parse_gs_due(due_el.get("datetime") if due_el else None)
+                if dt is not None:
+                    dt_tp = dt.astimezone(config.TAIPEI_TZ)
+                    graded_ms = int(dt_tp.timestamp() * 1000)
+                    graded_display = dt_tp.strftime("%m/%d (%a)")
+                else:
+                    graded_ms = now_ms - 86400 * 1000 * 30
+                    graded_display = "Gradescope"
+
+                slug = hashlib.md5(f"{cid}:{raw_title}".encode("utf-8")).hexdigest()[:10]
+                gid = f"gsg_{cid}_{slug}"
+                if gid in seen_ids:
+                    continue
+                seen_ids.add(gid)
+
+                is_exam = bool(re.search(r"(quiz|exam|midterm|final|小考|期中|期末|測驗|考試)", raw_title, re.I))
+                grades.append(
+                    {
+                        "id": gid,
+                        "course_name": f"{short_cname} (GS)",
+                        "item_type": "quiz" if is_exam else "assignment",
+                        "raw_title": raw_title[:40],
+                        "title": raw_title[:40],
+                        "score": score_val,
+                        "pts": pts_val,
+                        "grade": None,
+                        "gradedMs": graded_ms,
+                        "gradedDisplay": graded_display,
+                        "due_at": None,
+                        "url": line_service.to_external_browser_url(item_url),
+                        "summary": f"得分：{score_val:g} / {pts_val:g}",
+                        "stats": {},
+                    }
+                )
+
+        grades.sort(key=lambda x: x["gradedMs"], reverse=True)
+        logger.info("Gradescope 共偵測到 %d 筆已出分成績。", len(grades))
+        return grades[:limit]
+    except Exception as exc:
+        logger.warning("抓取 Gradescope 成績失敗（略過，不影響主流程）：%s", exc)
         return []

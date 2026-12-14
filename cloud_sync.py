@@ -303,6 +303,11 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
                 }
             )
 
+    if gradescope_scraper is not None:
+        for gs_g in gradescope_scraper.fetch_recent_gradescope_grades(limit=15):
+            gs_g["_graded_ts"] = gs_g.get("gradedMs", 0) / 1000.0
+            graded_items.append(gs_g)
+
     graded_items.sort(key=lambda x: x["_graded_ts"], reverse=True)
     for item in graded_items:
         item.pop("_graded_ts", None)
