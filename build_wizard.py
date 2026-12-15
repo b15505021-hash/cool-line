@@ -1,17 +1,21 @@
-"""建置《COOL-LINE 一鍵安裝精靈 v2（新手超防呆 4 步驟圖文版）》獨立單一 HTML 檔案。
+r"""建置《COOL-LINE 一鍵安裝精靈 v2（新手超防呆 4 步驟圖文版）》獨立單一 HTML 檔案。
 
 特色：
   1. 濃縮為 4 大步驟（免設 Gemini、GAS 自動建立排程鬧鐘、附模擬畫面圖解與防呆指正）。
   2. 內嵌純 JS Curve25519 SealedBox 加密函式庫與全部乾淨開源檔案（零外部 CDN 相依）。
-  3. 步驟 4 部署後內建「GitHub Actions 即時監看＋帳密一鍵修復重測」，大幅降低安裝失敗率。
+  3. 步驟 4 部署後內建「GitHub Actions 即時監看＋修正後重新測試」，大幅降低安裝失敗率。
   4. 內建自動防洩密掃描，確保 0 夾帶任何本機 .env 個人機密。
   5. 同時輸出至專案目錄與 Windows 實際桌面路徑（支援 D:\桌面 與預設 Desktop）。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from pathlib import Path
+
+from dotenv import dotenv_values
 
 BASE_DIR = Path(__file__).resolve().parent
 VENDOR_DIR = BASE_DIR / "vendor"
@@ -21,7 +25,7 @@ OUTPUT_DESKTOP_TARGETS: list[Path] = [
     Path(r"D:\桌面\COOL-LINE_一鍵安裝精靈.html"),
 ]
 
-# 嚴格使用檔案白名單，絕對不讀取 .env / *.db / __pycache__ / .git / gas_token.json
+# 只嵌入白名單來源，本機環境設定僅供洩漏比對。
 REPO_FILE_WHITELIST: list[str] = [
     "requirements.txt",
     ".gitignore",
@@ -45,27 +49,39 @@ REPO_FILE_WHITELIST: list[str] = [
 ]
 
 
+def read_source(path: Path) -> str:
+    if not path.is_file() or path.resolve() != path.absolute():
+        raise ValueError(f"無效的分享包來源：{path.name}")
+    return path.read_text(encoding="utf-8")
+
+
+def file_hashes(files: dict[str, str]) -> dict[str, str]:
+    return {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()}
+
+
 def load_clean_repo_files() -> dict[str, str]:
     """讀取開源專案白名單檔案內容。"""
     files: dict[str, str] = {}
     for rel_path in REPO_FILE_WHITELIST:
         abs_path = BASE_DIR / rel_path
-        if not abs_path.is_file():
-            raise FileNotFoundError(f"找不到白名單必要檔案：{abs_path}")
-        files[rel_path] = abs_path.read_text(encoding="utf-8")
+        files[rel_path] = read_source(abs_path)
 
-    code_gs = files["gas/Code.gs"]
-    required_placeholders = [
-        "'請填入您的_LINE_CHANNEL_ACCESS_TOKEN'",
-        "'請填入您的_LINE_USER_ID'",
-        "'請填入您的_GEMINI_API_KEY'",
-        "'請填入您的_GITHUB_REPO'",
-        "'請填入您的_GITHUB_PAT'",
-    ]
-    for marker in required_placeholders:
-        if marker not in code_gs:
-            raise ValueError(f"gas/Code.gs 缺少預期佔位字元 {marker}，請先確認範本乾淨後再建置。")
-
+    config = files["gas/Code.gs"].split("const CONFIG = {", 1)[-1].split("};", 1)[0]
+    expected = {key: "請填入您的_" + key for key in (
+        "LINE_CHANNEL_ACCESS_TOKEN", "LINE_USER_ID", "GEMINI_API_KEY", "GITHUB_REPO"
+    )}
+    expected.update(GITHUB_TOKEN="請填入您的_GITHUB_PAT", COOL_ICS_URL="", GMAIL_LABEL_NAME="COOL-已通知")
+    entries = [line.strip() for line in config.splitlines() if line.strip() and not line.strip().startswith("//")]
+    if len(entries) != len(expected) or any(
+        not any(re.fullmatch(rf"{key}:\s*'{value}',\s*(?://.*)?", line) for line in entries)
+        for key, value in expected.items()
+    ):
+        raise ValueError("GAS CONFIG 非乾淨範本，停止打包")
+    example = files[".env.example"].splitlines()
+    if any(line.strip() and not line.lstrip().startswith("#") and
+           not re.fullmatch(r"[A-Z0-9_]+=", line.strip()) for line in example):
+        raise ValueError(".env.example 僅可含空值")
+    assert_no_leaked_secrets("\n".join(files.values()))
     return files
 
 
@@ -78,32 +94,22 @@ def load_vendor_scripts() -> tuple[str, str]:
             "找不到 vendor/nacl-fast.min.js 或 vendor/sealedbox.web.js，請先下載純 JS 套件。"
         )
     return (
-        nacl_path.read_text(encoding="utf-8"),
-        sealedbox_path.read_text(encoding="utf-8"),
+        read_source(nacl_path),
+        read_source(sealedbox_path),
     )
 
 
 def assert_no_leaked_secrets(html_content: str) -> None:
     """掃描產出 HTML 是否意外夾帶本機 .env 中的任何機密字串。"""
-    env_path = BASE_DIR / ".env"
-    if not env_path.is_file():
-        return
-
-    leaks: list[str] = []
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    for env_path in BASE_DIR.glob(".env*"):
+        if not env_path.is_file() or env_path.name == ".env.example":
             continue
-        key, val = line.split("=", 1)
-        key = key.strip()
-        val = val.strip().strip('"').strip("'")
-        if len(val) >= 6 and val in html_content:
-            leaks.append(key)
-
-    if leaks:
-        raise RuntimeError(
-            f"❌ 安全攔截：產出的安裝精靈意外包含本機 .env 機密欄位：{', '.join(leaks)}"
-        )
+        for key, value in dotenv_values(env_path, interpolate=False).items():
+            if value and (len(value) >= 6 or re.search("PASSWORD|TOKEN|SECRET|KEY", key, re.I)):
+                if value in html_content:
+                    raise RuntimeError("分享包包含本機環境設定，停止建置")
+    if re.search(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_)[a-zA-Z0-9_]{30,}|AIza[0-9A-Za-z_-]{35}|GOCSPX-[\w-]{20,}|1//[\w-]{35,}", html_content):
+        raise RuntimeError("分享包疑似含有憑證，停止建置")
 
 
 def escape_json_for_html_script(payload: dict[str, str]) -> str:
@@ -766,7 +772,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <label for="lineUserId">
           <span>欄位 ①｜Your user ID（<code>U</code> 開頭共 33 碼，在 Basic settings 最底）</span>
         </label>
-        <input type="text" id="lineUserId" placeholder="例如：U4a064xxxxxxxxxxxxxxxxxxxxxxxxxxx" oninput="validateLineInputs(); saveDraft();" />
+        <input type="text" id="lineUserId" placeholder="例如：U4a064xxxxxxxxxxxxxxxxxxxxxxxxxxx" oninput="validateLineInputs();" />
         <div class="field-msg" id="lineUserIdMsg"></div>
       </div>
 
@@ -774,12 +780,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <label for="lineToken">
           <span>欄位 ②｜Channel access token（超長 170+ 碼，在 Messaging API 最底按 Issue）</span>
         </label>
-        <input type="text" id="lineToken" placeholder="請貼上點 Issue 產生的超長 Channel access token..." oninput="validateLineInputs(); saveDraft();" />
+        <input type="text" id="lineToken" placeholder="請貼上點 Issue 產生的超長 Channel access token..." oninput="validateLineInputs();" />
         <div class="field-msg" id="lineTokenMsg"></div>
       </div>
 
       <label class="check-confirm">
-        <input type="checkbox" id="chkLineFriend" onchange="saveDraft();" />
+        <input type="checkbox" id="chkLineFriend" />
         <span>☑️ 我已用手機掃描 QR Code 加這個機器人為好友，並且把「自動回應訊息」關掉了！</span>
       </label>
 
@@ -836,7 +842,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <span>貼上剛剛複製的 GitHub 授權碼（<code>ghp_...</code> 開頭，貼上後自動驗證）</span>
         </label>
         <div class="input-wrap">
-          <input type="text" id="githubToken" placeholder="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" oninput="onGithubTokenInput(); saveDraft();" />
+          <input type="text" id="githubToken" placeholder="ghp_…" oninput="onGithubTokenInput();" />
           <button type="button" class="btn btn-accent" id="btnVerifyGh" onclick="verifyGithubToken()" style="white-space:nowrap;">🔍 驗證連線</button>
         </div>
         <div class="field-msg" id="githubTokenMsg"></div>
@@ -931,7 +937,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <span>貼上你的 GAS 網頁應用程式網址（<code>.../exec</code> 結尾）</span>
         </label>
         <div class="input-wrap">
-          <input type="url" id="gasUrl" placeholder="https://script.google.com/macros/s/AKfycb.../exec" oninput="validateGasUrl(); saveDraft();" />
+          <input type="url" id="gasUrl" placeholder="https://script.google.com/macros/s/AKfycb.../exec" oninput="validateGasUrl();" />
           <button type="button" class="btn btn-accent" id="btnTestGas" onclick="openGasHealthCheck()" style="white-space:nowrap;">🧪 測試網址</button>
           <button type="button" class="btn btn-outline" onclick="copyGasUrlForLine()" style="white-space:nowrap;">📋 複製去貼 LINE</button>
         </div>
@@ -939,7 +945,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       </div>
 
       <label class="check-confirm">
-        <input type="checkbox" id="chkLineWebhook" onchange="saveDraft();" />
+        <input type="checkbox" id="chkLineWebhook" />
         <span>☑️ 我已把這串 <code>.../exec</code> 網址貼回 LINE Developers 的 Webhook URL，並打開「Use webhook」開關！</span>
       </label>
 
@@ -947,7 +953,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <summary>✨ 進階選填（可完全略過）：加入免費 Gemini AI 摘要金鑰 ／ 設定台大信箱轉寄</summary>
         <div class="tip-content">
           <p style="margin-top:0;"><strong>1. 免費 Gemini AI 摘要（選填）</strong>：不填也沒關係，系統會自動擷取信件前 80 字重點。若想讓 AI 濃縮公告，點 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> 建立金鑰貼在下方，再重按一次上方「一鍵複製程式碼」覆蓋即可：</p>
-          <input type="text" id="geminiKey" style="width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:8px;font-family:monospace;" placeholder="AIzaSy...（選填，留空完全不影響使用）" oninput="refreshGasConfigSummary(); saveDraft();" />
+          <input type="text" id="geminiKey" style="width:100%;padding:9px 12px;border:1px solid #cbd5e1;border-radius:8px;font-family:monospace;" placeholder="AIzaSy...（選填，留空完全不影響使用）" oninput="refreshGasConfigSummary();" />
           <p style="margin-top:12px;"><strong>2. 突襲小考即時收信通知（建議有空順手設）</strong>：登入 <a href="https://webmail.ntu.edu.tw/" target="_blank" rel="noopener">台大 Webmail</a> → 設定轉寄規則，將 <code>cool.ntu.edu.tw</code> 的信件自動轉寄到剛剛部署 GAS 的那個 Gmail，就能每 5 分鐘偵測突襲小考通知信！</p>
         </div>
       </details>
@@ -974,7 +980,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <label for="studentId">
           <span>台大計中帳號（學號，例如 <code>b12345678</code>，不含 @ntu.edu.tw）</span>
         </label>
-        <input type="text" id="studentId" placeholder="例如：b12345678" oninput="validateStudentId(false); saveDraft();" onblur="validateStudentId(true); saveDraft();" />
+        <input type="text" id="studentId" placeholder="例如：b12345678" oninput="validateStudentId(false); " onblur="validateStudentId(true);" />
         <div class="field-msg" id="studentIdMsg"></div>
       </div>
 
@@ -994,7 +1000,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <p style="margin:8px 0 10px; font-size:12px; color:#475569;">若您有修微積分等課程，可在此一併填入帳密（同樣於本機加密直傳您的私人 GitHub Secrets，不留存於電腦）；留空則自動略過。</p>
         <div style="display:grid; gap:8px; margin-bottom:12px;">
           <strong style="font-size:13px; color:#1e40af;">📐 WeBWorK（選填）</strong>
-          <input type="text" id="optWwUrl" placeholder="WeBWorK 課程網址（例：http://webwork.math.ntu.edu.tw/webwork2/課程代號/）" autocomplete="off" style="padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+          <input type="text" id="optWwUrl" placeholder="WeBWorK 課程網址（例：https://webwork.math.ntu.edu.tw/webwork2/課程代號/）" autocomplete="off" style="padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
           <div style="display:flex; gap:8px;">
             <input type="text" id="optWwUser" placeholder="WeBWorK 帳號（通常為學號）" autocomplete="off" style="flex:1; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
             <input type="password" id="optWwPass" placeholder="WeBWorK 密碼" autocomplete="off" style="flex:1; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
@@ -1033,8 +1039,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <button type="button" class="btn btn-primary btn-lg" id="btnDeploy" onclick="deployToGitHub()">
           🚀 一鍵自動安裝至雲端並現場測試！
         </button>
-        <button type="button" class="btn btn-warn" id="btnRetryCreds" style="display:none;" onclick="updateCredentialsAndRerun()">
-          🔄 只更新台大帳密並重新測試
+        <button type="button" class="btn btn-warn" id="btnRetryCreds" style="display:none;" onclick="rerunWithExistingSecrets()">
+          🔄 使用既有 Secrets 重新測試
         </button>
       </div>
 
@@ -1045,7 +1051,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <h3 style="margin:0 0 8px;">❌ 雲端首次爬蟲測試失敗了（別擔心，通常 30 秒就能修好！）</h3>
         <p style="margin:0 0 10px;">最常見的原因如下，請對照檢查：</p>
         <ol style="margin:0 0 12px; padding-left:20px;">
-          <li><strong>台大計中帳號或密碼打錯</strong>（佔 80%！學號不可含 <code>@ntu.edu.tw</code>，且注意大小寫）→ 直接在上方重打帳密，點橘色按鈕 <strong>「🔄 只更新台大帳密並重新測試」</strong>！</li>
+          <li><strong>台大計中帳號或密碼打錯</strong>（佔 80%！學號不可含 <code>@ntu.edu.tw</code>，且注意大小寫）→ 請先至 GitHub Actions Secrets 修正帳密，點橘色按鈕 <strong>「🔄 使用既有 Secrets 重新測試」</strong>！</li>
           <li><strong>NTU COOL 剛好網路延遲</strong> → 點橘色按鈕直接重跑一次通常就會過。</li>
           <li>想看詳細錯誤紀錄可點下方按鈕前往 GitHub Actions 頁面。</li>
         </ol>
@@ -1172,7 +1178,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <script>__SEALEDBOX_JS__</script>
 
   <script>
-    const REPO_FILES = JSON.parse(document.getElementById('repo-files-data').textContent);
+    const REPO_FILES = Object.freeze(JSON.parse(document.getElementById('repo-files-data').textContent));
+    const FILE_HASHES = Object.freeze(__FILE_HASHES__);
+
+    async function verifyPackage() {
+      const paths = Object.keys(FILE_HASHES);
+      if (Object.keys(REPO_FILES).length !== paths.length) throw new Error('分享包檔案清單異常');
+      for (const path of paths) {
+        if (typeof REPO_FILES[path] !== 'string') throw new Error('分享包缺少檔案');
+        const bytes = new TextEncoder().encode(REPO_FILES[path]);
+        const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        if (Array.from(hash, b => b.toString(16).padStart(2, '0')).join('') !== FILE_HASHES[path]) {
+          throw new Error('分享包內容已變更，已停止上傳');
+        }
+      }
+    }
     const STORAGE_KEY = 'cool_line_wizard_draft_v2';
 
     const state = {
@@ -1240,7 +1260,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       document.querySelectorAll('.card').forEach((c, idx) => c.classList.toggle('active', idx === stepIndex));
       document.querySelectorAll('.step-tab').forEach((t, idx) => t.classList.toggle('active', idx === stepIndex));
       if (stepIndex === 3) refreshGasConfigSummary();
-      saveDraft();
+
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -1249,70 +1269,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (tab) tab.classList.toggle('done', !!isDone);
     }
 
-    function saveDraft() {
-      // 安全規範：絕不把台大密碼寫入 sessionStorage / localStorage
-      try {
-        const draft = {
-          currentStep: state.currentStep,
-          lineUserId: val('lineUserId'),
-          lineToken: val('lineToken'),
-          chkLineFriend: !!el('chkLineFriend')?.checked,
-          geminiKey: val('geminiKey'),
-          githubToken: val('githubToken'),
-          githubOwner: state.githubOwner,
-          githubScopes: state.githubScopes,
-          gasUrl: val('gasUrl'),
-          chkLineWebhook: !!el('chkLineWebhook')?.checked,
-          studentId: val('studentId'),
-          repoPrivate: state.repoPrivate
-        };
-        sessionStorage.setItem(STORAGE_KEY, JSON.stringify(draft));
-      } catch (_) {}
-    }
-
+    // 舊版草稿曾含 Token；重新載入時移除，只保留本頁記憶體內的輸入。
     function loadDraft() {
-      try {
-        const raw = sessionStorage.getItem(STORAGE_KEY);
-        if (!raw) return;
-        const d = JSON.parse(raw);
-        if (d.lineUserId) el('lineUserId').value = d.lineUserId;
-        if (d.lineToken) el('lineToken').value = d.lineToken;
-        if (d.chkLineFriend) el('chkLineFriend').checked = true;
-        if (d.geminiKey) el('geminiKey').value = d.geminiKey;
-        if (d.githubToken) el('githubToken').value = d.githubToken;
-        if (d.githubOwner) state.githubOwner = d.githubOwner;
-        if (Array.isArray(d.githubScopes)) state.githubScopes = d.githubScopes;
-        if (d.gasUrl) el('gasUrl').value = d.gasUrl;
-        if (d.chkLineWebhook) el('chkLineWebhook').checked = true;
-        if (d.studentId) el('studentId').value = d.studentId;
-        if (typeof d.repoPrivate === 'boolean') setRepoPrivacy(d.repoPrivate, true);
-
-        validateLineInputs();
-        validateGasUrl();
-        validateStudentId(false);
-        if (state.githubOwner) {
-          el('ghProfile').classList.add('open');
-          el('ghNameTitle').textContent = `已連結 GitHub 帳號：@${state.githubOwner}`;
-          el('ghScopeSummary').textContent = state.githubScopes.length
-            ? `權限已就緒（${state.githubScopes.join(', ')}）`
-            : '若剛重新整理，可再點「驗證連線」確認權杖';
-          markStepDone(2, true);
-        }
-        if (typeof d.currentStep === 'number' && d.currentStep >= 0 && d.currentStep <= 4) {
-          goStep(d.currentStep);
-        }
-      } catch (_) {}
+      try { sessionStorage.removeItem(STORAGE_KEY); } catch (_) {}
     }
 
     function clearSavedDraft() {
-      sessionStorage.removeItem(STORAGE_KEY);
-      ['lineUserId', 'lineToken', 'geminiKey', 'githubToken', 'gasUrl', 'studentId', 'studentPassword'].forEach(id => {
+      loadDraft();
+      ['lineUserId', 'lineToken', 'geminiKey', 'githubToken', 'gasUrl', 'studentId', 'studentPassword', 'quGhToken', 'optWwUrl', 'optWwUser', 'optWwPass', 'optGsEmail', 'optGsPass', 'icsExamUrl', 'icsHwUrl'].forEach(id => {
         if (el(id)) { el(id).value = ''; el(id).classList.remove('valid', 'invalid'); }
       });
       ['chkLineFriend', 'chkLineWebhook'].forEach(id => { if (el(id)) el(id).checked = false; });
       ['lineUserIdMsg', 'lineTokenMsg', 'githubTokenMsg', 'gasUrlMsg', 'studentIdMsg', 'passwordMsg', 'copyCodeMsg'].forEach(id => {
         if (el(id)) { el(id).textContent = ''; el(id).className = 'field-msg'; }
       });
+      el('codePreviewBox').textContent = '';
       state.githubOwner = '';
       state.githubScopes = [];
       el('ghProfile').classList.remove('open');
@@ -1322,7 +1293,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       el('failurePanel').style.display = 'none';
       el('btnRetryCreds').style.display = 'none';
       document.querySelectorAll('.step-tab').forEach(t => t.classList.remove('done'));
-      setRepoPrivacy(true, true);
+      setRepoPrivacy(true);
       goStep(0);
     }
 
@@ -1399,7 +1370,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         const proceed = confirm('提醒：您還沒勾選「已掃 QR Code 加機器人好友＋關閉自動回應訊息」。\n如果沒加好友，機器人將無法傳送通知給您！確定都做好了並繼續嗎？');
         if (!proceed) return;
         el('chkLineFriend').checked = true;
-        saveDraft();
+
       }
       goStep(2);
     }
@@ -1488,7 +1459,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         msg.textContent = `✅ 完美！下一步的專屬程式碼將自動為你填入 ${state.githubOwner}/cool-line！`;
         msg.className = 'field-msg msg-ok';
         markStepDone(2, true);
-        saveDraft();
+
         return true;
       } catch (err) {
         el('ghProfile').classList.remove('open');
@@ -1586,7 +1557,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'Code.gs';
+      a.download = 'Code.personal.gs';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -1661,7 +1632,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         const proceed = confirm('提醒：請確認已經把這串 .../exec 網址貼回 LINE Developers 的 Webhook URL 並打開「Use webhook」，否則在 LINE 輸入「清單」會沒有反應！確定已貼好並繼續嗎？');
         if (!proceed) return;
         el('chkLineWebhook').checked = true;
-        saveDraft();
+
       }
       goStep(4);
     }
@@ -1725,13 +1696,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       btn.textContent = show ? '🙈 隱藏' : '👁️ 顯示';
     }
 
-    function setRepoPrivacy(isPrivate, silent) {
+    function setRepoPrivacy(isPrivate) {
       state.repoPrivate = !!isPrivate;
       el('cardPrivate').classList.toggle('selected', state.repoPrivate);
       el('cardPublic').classList.toggle('selected', !state.repoPrivate);
       el('cardPrivate').querySelector('input').checked = state.repoPrivate;
       el('cardPublic').querySelector('input').checked = !state.repoPrivate;
-      if (!silent) saveDraft();
     }
 
     function base64ToUint8(b64) {
@@ -1776,7 +1746,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     async function ghFetch(token, path, options = {}) {
-      const url = path.startsWith('http') ? path : `https://api.github.com${path}`;
+      if (!path.startsWith('/')) throw new Error('GitHub API 路徑異常');
+      const url = `https://api.github.com${path}`;
       const headers = Object.assign(
         {
           'Authorization': `Bearer ${token}`,
@@ -1786,7 +1757,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         options.headers || {}
       );
       if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
-      const resp = await fetch(url, Object.assign({}, options, { headers }));
+      const resp = await fetch(url, Object.assign({}, options, { headers, redirect: 'error' }));
       let data = null;
       const text = await resp.text();
       if (text) {
@@ -1802,6 +1773,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
       const { key_id: keyId, key: pubKeyB64 } = pkRes.data;
       for (const [secName, secVal] of secretPairs) {
+        const check = await ghFetch(ghToken, '/repos/' + owner + '/cool-line/actions/secrets/' + secName);
+        if (check.status !== 404) throw new Error('Secret 已存在或無法確認，停止寫入 ' + secName);
         const encryptedValue = sealSecretForGitHub(secVal, pubKeyB64);
         const putSec = await ghFetch(ghToken, `/repos/${owner}/cool-line/actions/secrets/${secName}`, {
           method: 'PUT',
@@ -1896,6 +1869,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     async function pushRepoFilesToGitHub(ghToken, owner, repoName, branch, commitMsg, logFn) {
+      if (!/^[a-z0-9-]+$/i.test(owner) || !/^[a-z0-9_-][a-z0-9_.-]*$/i.test(repoName)) throw new Error('倉庫名稱無效');
+      await verifyPackage();
       let refRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/git/ref/heads/${branch}`);
       if (!refRes.ok && (refRes.status === 404 || refRes.status === 409)) {
         const initPut = await ghFetch(ghToken, `/repos/${owner}/${repoName}/contents/README.md`, {
@@ -1913,9 +1888,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (!refRes.ok) throw new Error(`讀取分支 ${branch} 失敗（HTTP ${refRes.status}）`);
       const headSha = refRes.data.object.sha;
 
-      const workflowPath = '.github/workflows/daily_cool.yml';
-      const nonWorkflowPaths = Object.keys(REPO_FILES).filter(p => p !== workflowPath);
-      logFn(`▶ 上傳 ${nonWorkflowPaths.length} 份 COOL-LINE 主程式與每日排程...`, 'info');
+      // 程式和排程以同一筆非強制更新提交，避免排程權限不足時只上傳一半。
+      const paths = Object.keys(FILE_HASHES);
+      logFn(`▶ 上傳 ${paths.length} 份 COOL-LINE 主程式與每日排程...`, 'info');
 
       const headCommitRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/git/commits/${headSha}`);
       if (!headCommitRes.ok) throw new Error(`讀取 Commit 失敗（HTTP ${headCommitRes.status}）`);
@@ -1923,7 +1898,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         method: 'POST',
         body: JSON.stringify({
           base_tree: headCommitRes.data.tree.sha,
-          tree: nonWorkflowPaths.map(filePath => ({
+          tree: paths.map(filePath => ({
             path: filePath,
             mode: '100644',
             type: 'blob',
@@ -1947,28 +1922,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         method: 'PATCH',
         body: JSON.stringify({ sha: commitRes.data.sha, force: false })
       });
-      if (!patchRefRes.ok) throw new Error(`更新分支失敗（HTTP ${patchRefRes.status}）`);
-
-      let existingWfSha = null;
-      const wfCheck = await ghFetch(ghToken, `/repos/${owner}/${repoName}/contents/${workflowPath}?ref=${encodeURIComponent(branch)}`);
-      if (wfCheck.ok && wfCheck.data?.sha) existingWfSha = wfCheck.data.sha;
-      const wfBody = {
-        message: 'ci: sync daily NTU COOL workflow',
-        content: utf8ToBase64(REPO_FILES[workflowPath]),
-        branch
-      };
-      if (existingWfSha) wfBody.sha = existingWfSha;
-
-      const wfPutRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}/contents/${workflowPath}`, {
-        method: 'PUT',
-        body: JSON.stringify(wfBody)
-      });
-      if (!wfPutRes.ok) {
-        if (wfPutRes.status === 403 || wfPutRes.status === 404) {
-          throw new Error('上傳自動排程失敗：您的 GitHub 授權碼漏勾了「workflow」權限！請回步驟 2 點綠色按鈕重新產生一組授權碼。');
-        }
-        throw new Error(`上傳工作流失敗（HTTP ${wfPutRes.status}）：${wfPutRes.data?.message || ''}`);
-      }
+      if (!patchRefRes.ok) throw new Error(`更新分支失敗，請確認分支版本與 workflow 權限（HTTP ${patchRefRes.status}）`);
     }
 
     async function quickUpdateGitHub() {
@@ -1992,12 +1946,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       btn.disabled = true;
       btn.textContent = '⏳ 正在同步最新程式碼...';
       try {
+        if (!/^[a-z0-9_-][a-z0-9_.-]*$/i.test(repoName)) throw new Error('倉庫名稱無效');
         qLog('▶ 驗證 GitHub 帳號...', 'info');
         const userRes = await ghFetch(ghToken, '/user');
         if (!userRes.ok) throw new Error(`GitHub 授權碼無效（HTTP ${userRes.status}）`);
         const owner = userRes.data.login;
         const repoRes = await ghFetch(ghToken, `/repos/${owner}/${repoName}`);
         if (!repoRes.ok) throw new Error(`找不到倉庫 ${owner}/${repoName}（HTTP ${repoRes.status}）`);
+        if (repoRes.data.full_name.toLowerCase() !== (owner + '/' + repoName).toLowerCase()) throw new Error('倉庫歸屬不符');
         const branch = repoRes.data.default_branch || 'main';
         await pushRepoFilesToGitHub(ghToken, owner, repoName, branch, 'chore: update COOL-LINE bot via quick updater', qLog);
         qLog(`🎉 已成功更新 ${owner}/${repoName} 到最新版（所有原有 Secrets 完整保留）！`, 'ok');
@@ -2053,6 +2009,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       btn.textContent = '⏳ 正在全自動安裝並測試中，請勿關閉視窗...';
 
       try {
+        await verifyPackage();
         appendLog('▶ [1/5] 確認 GitHub 帳號...', 'info');
         const userRes = await ghFetch(ghToken, '/user');
         if (!userRes.ok) {
@@ -2074,15 +2031,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           })
         });
 
-        if (createRes.ok) {
+        if (createRes.status === 201 && createRes.data.full_name.toLowerCase() === (owner + "/cool-line").toLowerCase()) {
           branch = createRes.data.default_branch || 'main';
           appendLog(`  ✅ 已建立全新倉庫 ${owner}/cool-line！`, 'ok');
           await sleep(1600);
         } else if (createRes.status === 422) {
-          appendLog(`  ℹ️ 偵測到 ${owner}/cool-line 已存在，直接更新既有倉庫...`, 'warn');
-          const repoRes = await ghFetch(ghToken, `/repos/${owner}/cool-line`);
-          if (!repoRes.ok) throw new Error(`無法存取既有倉庫（HTTP ${repoRes.status}）`);
-          branch = repoRes.data.default_branch || 'main';
+          throw new Error('無法新建倉庫。若 cool-line 已存在，請使用老用戶一鍵更新，原有 Secrets 將保留。');
         } else {
           throw new Error(`建立倉庫失敗（HTTP ${createRes.status}）：${createRes.data?.message || ''}`);
         }
@@ -2126,29 +2080,18 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
     }
 
-    async function updateCredentialsAndRerun() {
+    async function rerunWithExistingSecrets() {
       if (state.isDeploying) return;
-      validateStudentId(true);
       const ghToken = val('githubToken').trim();
-      const studentId = val('studentId').trim();
-      const studentPassword = val('studentPassword');
-      if (!ghToken || !state.githubOwner || !studentId || !studentPassword) {
-        alert('請先重新輸入正確的台大計中帳號與密碼！');
-        return;
-      }
-
+      if (!ghToken || !state.githubOwner) return;
       const btn = el('btnRetryCreds');
       state.isDeploying = true;
       btn.disabled = true;
       el('failurePanel').style.display = 'none';
       el('successPanel').style.display = 'none';
       appendLog('──────────────────────────────', 'info');
-      appendLog('🔄 正在更新台大計中帳密並重新觸發爬蟲測試...', 'info');
+      appendLog('🔄 正在使用原有 Secrets 重測...', 'info');
       try {
-        await uploadSecretsList(ghToken, state.githubOwner, [
-          ['NTU_STUDENT_ID', studentId],
-          ['NTU_PASSWORD', studentPassword]
-        ]);
         await triggerAndMonitorRun(ghToken, state.githubOwner, state.lastBranch || 'main');
       } catch (err) {
         appendLog(`❌ 重試失敗：${err.message}`, 'err');
@@ -2173,11 +2116,13 @@ def build() -> None:
     repo_json_escaped = escape_json_for_html_script(repo_files)
     html_output = (
         HTML_TEMPLATE
+        .replace("__FILE_HASHES__", json.dumps(file_hashes(repo_files)))
         .replace("__REPO_FILES_JSON__", repo_json_escaped)
         .replace("__NACL_JS__", nacl_js)
         .replace("__SEALEDBOX_JS__", sealedbox_js)
     )
 
+    assert_no_leaked_secrets(nacl_js + sealedbox_js)
     assert_no_leaked_secrets(html_output)
 
     targets = [OUTPUT_REPO_HTML] + [p for p in OUTPUT_DESKTOP_TARGETS if p.parent.is_dir()]

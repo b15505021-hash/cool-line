@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import re
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -65,7 +67,7 @@ def _is_real_exam(raw_title: str, quiz_type: str = "", default_exam: bool = Fals
 
 
 def _parse_iso(dt_str: str | None) -> datetime | None:
-    if not dt_str:
+    if not isinstance(dt_str, str) or not dt_str:
         return None
     try:
         dt = datetime.fromisoformat(dt_str.strip().replace("Z", "+00:00"))
@@ -88,7 +90,7 @@ def fetch_recent_files(courses: list[dict[str, Any]], hours: int = 16) -> list[d
 
     for course in courses:
         cid = course["id"]
-        cname = course.get("name", f"課程 {cid}")
+        cname = (course.get("name") or f"課程 {cid}")
         files = scraper._cool_get_json(
             f"{config.COOL_API_BASE_URL}/courses/{cid}/files?sort=created_at&order=desc&per_page=5",
             allow_disabled_tab=True,
@@ -135,7 +137,7 @@ def fetch_unsubmitted_tasks() -> tuple[list[dict[str, Any]], list[dict[str, Any]
 
     for course in courses:
         cid = course["id"]
-        cname = course.get("name", f"課程 {cid}")
+        cname = (course.get("name") or f"課程 {cid}")
         short_cname = cname.split(" ")[0][:12]
 
         # 1. 抓取作業並直接帶入個人繳交狀態 (include[]=submission)
@@ -223,6 +225,14 @@ def fetch_unsubmitted_tasks() -> tuple[list[dict[str, Any]], list[dict[str, Any]
     return unsubmitted, recent_files
 
 
+def _finite_score(value: Any) -> float | None:
+    try:
+        number = float(value)
+        return round(number, 2) if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _fmt_score(val: Any) -> str:
     """將浮點數成績格式化（整數去 .0，小數保留最多 2 位）。"""
     try:
@@ -240,12 +250,13 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
         logger.info("Session 無效或尚未登入，啟動 Playwright 自動登入台大 SSO...")
         auth_helper.refresh_cool_cookie()
         courses = scraper.fetch_active_courses()
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    now = config.get_taipei_now()
+    cutoff = now - timedelta(hours=hours)
     graded_items: list[dict[str, Any]] = []
 
     for course in courses:
         cid = course["id"]
-        cname = course.get("name", f"課程 {cid}")
+        cname = (course.get("name") or f"課程 {cid}")
         short_cname = cname.split(" ")[0][:14]
         assignments = scraper._cool_get_json(
             f"{config.COOL_API_BASE_URL}/courses/{cid}/assignments?include[]=submission&include[]=score_statistics&per_page=50",
@@ -255,14 +266,16 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
             continue
 
         for a in assignments:
-            sub = a.get("submission") or {}
-            graded_dt = _parse_iso(sub.get("graded_at") or sub.get("posted_at"))
-            if graded_dt is None or graded_dt < cutoff:
+            if not isinstance(a, dict) or not a.get("id") or not isinstance(a.get("submission"), dict):
+                continue
+            sub = a["submission"]
+            graded_dt = _parse_iso(sub.get("posted_at")) or _parse_iso(sub.get("graded_at"))
+            if graded_dt is None or not cutoff <= graded_dt <= now:
                 continue
 
-            score = sub.get("score")
+            score = _finite_score(sub.get("score"))
             grade = sub.get("grade")
-            pts = a.get("points_possible")
+            pts = _finite_score(a.get("points_possible"))
             is_exam = _is_real_exam(a.get("name") or "", default_exam=bool(a.get("quiz_id")))
 
             if score is not None and pts:
@@ -277,11 +290,9 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
             raw_stats = a.get("score_statistics") or {}
             stats: dict[str, float] = {}
             for k in ("mean", "median", "max", "min", "upper_q", "lower_q"):
-                if raw_stats.get(k) is not None:
-                    try:
-                        stats[k] = round(float(raw_stats[k]), 2)
-                    except (TypeError, ValueError):
-                        pass
+                value = _finite_score(raw_stats.get(k)) if isinstance(raw_stats, dict) else None
+                if value is not None:
+                    stats[k] = value
 
             graded_items.append(
                 {
@@ -290,8 +301,8 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
                     "item_type": "quiz" if is_exam else "assignment",
                     "raw_title": (a.get("name") or "未命名項目").strip()[:40],
                     "title": (a.get("name") or "未命名項目").strip()[:40],
-                    "score": round(float(score), 2) if score is not None else None,
-                    "pts": round(float(pts), 2) if pts else None,
+                    "score": score,
+                    "pts": pts,
                     "grade": str(grade) if grade is not None else None,
                     "gradedMs": int(graded_dt.timestamp() * 1000),
                     "gradedDisplay": _format_taipei_display(graded_dt),
@@ -304,7 +315,7 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
             )
 
     if gradescope_scraper is not None:
-        for gs_g in gradescope_scraper.fetch_recent_gradescope_grades(days=max(1, hours // 24), limit=15):
+        for gs_g in gradescope_scraper.fetch_recent_gradescope_grades(days=hours / 24, limit=limit, now=now):
             gs_g["_graded_ts"] = gs_g.get("gradedMs", 0) / 1000.0
             graded_items.append(gs_g)
 
@@ -312,6 +323,10 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
     for item in graded_items:
         item.pop("_graded_ts", None)
     return graded_items[:limit]
+
+
+class SyncError(RuntimeError):
+    """Safe diagnostic with no server response bodies, credentials or URLs."""
 
 
 def sync_to_gas_webhook(
@@ -323,9 +338,13 @@ def sync_to_gas_webhook(
     """將真實未繳交清單（以及備援 Token / 日期標記）同步給 GAS Webhook。"""
     gas_url = os.getenv("GAS_WEBHOOK_URL", "").strip()
     if not gas_url:
+        if os.getenv("TRIGGER_EVENT") == "schedule":
+            raise SyncError("排程未設定 GAS_WEBHOOK_URL")
         logger.info("未設定 GAS_WEBHOOK_URL，略過同步至 GAS。")
         return {}
 
+    if not re.fullmatch(r"https://script\.google\.com/macros/s/[\w-]+/exec", gas_url) or not config.LINE_USER_ID:
+        raise SyncError("請檢查 GAS_WEBHOOK_URL 和 LINE_USER_ID")
     payload: dict[str, Any] = {
         "sync_source": "canvas_api",
         "sync_secret": config.LINE_USER_ID,
@@ -334,6 +353,8 @@ def sync_to_gas_webhook(
         "gemini_key": config.GEMINI_API_KEY,
     }
     if tasks is not None:
+        if os.getenv("TRIGGER_EVENT") == "schedule":
+            payload["check_morning"] = True
         payload["tasks"] = [
             {
                 "id": t["id"],
@@ -369,23 +390,21 @@ def sync_to_gas_webhook(
         ]
 
     resp = requests.post(gas_url, json=payload, timeout=20, allow_redirects=True)
-    logger.info("同步至 GAS 回應狀態：%s (%s)", resp.status_code, resp.text[:80])
-    if resp.status_code == 200:
-        try:
-            data = resp.json()
-            if isinstance(data, dict):
-                return {str(k): str(v) for k, v in data.items()}
-        except ValueError:
-            pass
-    return {}
+    if resp.status_code != 200:
+        raise SyncError(f"GAS HTTP {resp.status_code}")
+    try:
+        data = resp.json()
+    except ValueError:
+        raise SyncError("GAS 回應無效，請核對部署與同步設定") from None
+    if not isinstance(data, dict) or data.get("status") != "SYNC_OK":
+        raise SyncError("GAS 未確認同步")
+    logger.info("GAS SYNC_OK")
+    return {str(k): str(v) for k, v in data.items()}
 
 
 def mark_gas_push_dates(morning_date: str | None = None, weekly_date: str | None = None) -> None:
     """僅回寫今日早報或週報已推播標記，不覆蓋任務清單。"""
-    try:
-        sync_to_gas_webhook(None, mark_morning_date=morning_date, mark_weekly_date=weekly_date)
-    except Exception as exc:
-        logger.warning("回寫 GAS 推播日期標記失敗（不影響主流程）：%s", exc)
+    sync_to_gas_webhook(None, mark_morning_date=morning_date, mark_weekly_date=weekly_date)
 
 
 def main() -> int:
@@ -420,14 +439,18 @@ def main() -> int:
 
         tasks, recent_files = fetch_unsubmitted_tasks()
         logger.info("共偵測到 %d 筆未繳交作業／測驗、%d 筆新上傳檔案。", len(tasks), len(recent_files))
-        for t in tasks[:10]:
-            logger.info(" - [%s] %s (%s)", t["category"], t["title"], t["dueDisplay"])
-
-        graded_items = fetch_recent_graded_submissions(hours=24 * 7, limit=20)
+        try:
+            graded_items = fetch_recent_graded_submissions(hours=24 * 7, limit=20)
+        except Exception as exc:
+            logger.warning("成績同步略過，保留原成績：%s", type(exc).__name__)
+            graded_items = None
         sync_state = sync_to_gas_webhook(tasks, grades=graded_items)
 
         # 自動檢查並安裝 LINE 底部 6 格常駐圖文選單（若已是最新版會直接略過）
-        rich_menu.ensure_rich_menu(force=False)
+        try:
+            rich_menu.ensure_rich_menu(force=False)
+        except Exception as exc:
+            logger.warning("選單更新略過：%s", type(exc).__name__)
 
         now_taipei = config.get_taipei_now()
         today_date = now_taipei.date()
@@ -442,7 +465,8 @@ def main() -> int:
         is_sunday_digest_window = now_taipei.weekday() == 6 and 18 <= now_taipei.hour < 21
         is_night_window = now_taipei.hour >= 22
 
-        already_sent_morning = sync_state.get("last_morning_date") == today_iso
+        already_sent_morning = (sync_state.get("last_morning_date") == today_iso
+                                or sync_state.get("morning_busy", "").lower() == "true")
         already_sent_weekly = sync_state.get("last_weekly_date") == today_iso
 
         def _task_taipei_date(task: dict[str, Any]):
@@ -478,14 +502,16 @@ def main() -> int:
                         f"📊【週日晚間・未來 7 天戰況總覽（{today_label}）】\n"
                         "恭喜！未來一週（7 天內）目前完全沒有未繳交的作業或考試，祝您新的一週順心！"
                     )
-                line_service.push_warning(weekly_msg)
+                if not line_service.push_warning(weekly_msg):
+                    raise SyncError("週報推播失敗")
                 mark_gas_push_dates(weekly_date=today_iso)
             return 0
 
         # 分支 B：早上早報時段 / 晚上睡前搶救 / 下午僅推新檔案 / 手動觸發
         can_send_morning_alerts = is_manual or (is_morning_window and not already_sent_morning)
         due_today = (
-            [t for t in tasks if _task_taipei_date(t) == today_date]
+            [t for t in tasks if _task_taipei_date(t) == today_date
+             and t["dueMs"] >= now_taipei.timestamp() * 1000]
             if (can_send_morning_alerts or is_night_window)
             else []
         )
@@ -560,8 +586,9 @@ def main() -> int:
                     f"尚有 {len(due_in_two_days)} 項未繳交項目將於兩天後截止"
                 )
 
-            line_service.push_alert(alerts, custom_header=header)
-            if is_morning_window:
+            if not line_service.push_alert(alerts, custom_header=header):
+                raise SyncError("LINE 提醒推播失敗")
+            if is_morning_window and not is_manual:
                 mark_gas_push_dates(morning_date=today_iso)
         elif (
             (is_manual or (is_morning_window and not already_sent_morning))
@@ -596,15 +623,16 @@ def main() -> int:
                     f"{title_line}\n"
                     "目前 NTU COOL 上完全沒有尚未繳交的作業或考試，祝您今天順心！"
                 )
-            line_service.push_warning(body)
-            if is_morning_window:
+            if not line_service.push_warning(body):
+                raise SyncError("LINE 提醒推播失敗")
+            if is_morning_window and not is_manual:
                 mark_gas_push_dates(morning_date=today_iso)
 
         return 0
     except Exception as exc:
-        logger.exception("雲端同步失敗：%s", exc)
+        logger.error("雲端同步失敗：%s", exc if isinstance(exc, SyncError) else type(exc).__name__)
         if config.LINE_CHANNEL_ACCESS_TOKEN and config.LINE_USER_ID:
-            line_service.push_warning(f"⚠️ COOL-LINE 自動登入同步失敗：\n{exc}")
+            line_service.push_warning("⚠️ COOL-LINE 同步失敗，請檢查 GitHub Actions 執行紀錄與 GAS 設定。")
         return 1
 
 

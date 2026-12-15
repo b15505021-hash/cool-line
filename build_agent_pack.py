@@ -2,7 +2,7 @@
 
 執行後會：
   1. 清空並重建 dist/COOL-LINE_Antigravity安裝包/
-  2. 複製 agent_pack/ 全部引導與 CLI（排除暫存與個人狀態檔）
+  2. 僅複製 agent_pack/ 白名單內的引導與 CLI
   3. 複製 REPO_FILE_WHITELIST 全部乾淨原始碼至 <out>/repo/
   4. 掃描確定 0 夾帶任何本機 .env 機密與私人憑證檔
   5. 打包成 COOL-LINE_Antigravity安裝包.zip 至專案根目錄與 D:\\桌面
@@ -10,11 +10,12 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import zipfile
 from pathlib import Path
 
-from build_wizard import REPO_FILE_WHITELIST, assert_no_leaked_secrets
+from build_wizard import assert_no_leaked_secrets, file_hashes, load_clean_repo_files, read_source
 
 BASE_DIR = Path(__file__).resolve().parent
 AGENT_PACK_SRC = BASE_DIR / "agent_pack"
@@ -44,32 +45,20 @@ def build() -> None:
         shutil.rmtree(DIST_PACK_DIR)
     DIST_PACK_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 1. 複製 agent_pack/（保留 .agents 隱藏資料夾，排除暫存／狀態檔）
-    for src_path in AGENT_PACK_SRC.rglob("*"):
-        rel = src_path.relative_to(AGENT_PACK_SRC)
-        if "__pycache__" in rel.parts or src_path.name in FORBIDDEN_FILENAMES:
-            continue
-        dst_path = DIST_PACK_DIR / rel
-        if src_path.is_dir():
-            dst_path.mkdir(parents=True, exist_ok=True)
-        else:
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_path, dst_path)
+    files = load_clean_repo_files()
+    for rel in ("AGENTS.md", ".gitignore", "README_請先讀我.md", "installer.py",
+                "requirements-installer.txt", ".agents/skills/cool-line-installer/SKILL.md"):
+        contents = read_source(AGENT_PACK_SRC / rel)
+        if rel == "installer.py":
+            contents = contents.replace("UPLOAD_HASHES = {}", "UPLOAD_HASHES = " + json.dumps(file_hashes(files)))
+        target = DIST_PACK_DIR / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(contents, encoding="utf-8")
 
-    # 2. 複製乾淨的開源原始碼至 repo/
-    repo_dst = DIST_PACK_DIR / "repo"
-    for rel_path in REPO_FILE_WHITELIST:
-        src_file = BASE_DIR / rel_path
-        if not src_file.is_file():
-            raise FileNotFoundError(f"找不到白名單檔案：{src_file}")
-        target_file = repo_dst / rel_path
-        target_file.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src_file, target_file)
-
-    # 3. 確認 repo/gas/Code.gs 保留乾淨佔位字元
-    code_gs_txt = (repo_dst / "gas" / "Code.gs").read_text(encoding="utf-8")
-    if "'請填入您的_LINE_CHANNEL_ACCESS_TOKEN'" not in code_gs_txt:
-        raise ValueError("repo/gas/Code.gs 缺少佔位字元，請檢查範本！")
+    for rel, contents in files.items():
+        target = DIST_PACK_DIR / "repo" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(contents, encoding="utf-8")
 
     # 4. 全面檢查絕無禁止檔案或 .env 機密外洩
     all_texts: list[str] = []

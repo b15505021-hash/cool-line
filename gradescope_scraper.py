@@ -30,7 +30,7 @@ _SCORE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)")
 
 
 def _parse_gs_due(raw: str | None) -> datetime | None:
-    if not raw:
+    if not isinstance(raw, str) or not raw:
         return None
     s = raw.strip()
     for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%dT%H:%M:%S%z"):
@@ -39,7 +39,8 @@ def _parse_gs_due(raw: str | None) -> datetime | None:
         except ValueError:
             pass
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=config.TAIPEI_TZ)
     except ValueError:
         return None
 
@@ -88,6 +89,7 @@ def _login_session() -> tuple[requests.Session, list[Any]] | None:
         timeout=15,
         allow_redirects=True,
     )
+    login_res.raise_for_status()
     if "/login" in login_res.url:
         logger.warning("Gradescope 登入失敗，請檢查帳密是否正確。")
         return None
@@ -127,8 +129,11 @@ def fetch_unsubmitted_gradescope_tasks() -> list[dict[str, Any]]:
             short_cname = _short_course_label(raw_cname)
             course_url = f"{GRADESCOPE_BASE}{href}"
 
-            c_res = sess.get(course_url, timeout=15)
-            if c_res.status_code != 200:
+            try:
+                c_res = sess.get(course_url, timeout=15)
+                c_res.raise_for_status()
+            except requests.RequestException as exc:
+                logger.warning("略過無法讀取的 Gradescope 課程：%s", type(exc).__name__)
                 continue
             c_soup = BeautifulSoup(c_res.text, "html.parser")
 
@@ -175,11 +180,11 @@ def fetch_unsubmitted_gradescope_tasks() -> list[dict[str, Any]]:
         logger.info("Gradescope 共偵測到 %d 筆尚未繳交且未過期作業。", len(tasks))
         return tasks
     except Exception as exc:
-        logger.warning("抓取 Gradescope 作業失敗（略過，不影響 NTU COOL 主流程）：%s", exc)
+        logger.warning("抓取 Gradescope 作業失敗（略過，不影響 NTU COOL 主流程）：%s", type(exc).__name__)
         return []
 
 
-def fetch_recent_gradescope_grades(days: int = 7, limit: int = 15) -> list[dict[str, Any]]:
+def fetch_recent_gradescope_grades(days: float = 7, limit: int = 15, *, now: datetime | None = None) -> list[dict[str, Any]]:
     """登入 Gradescope，抓取近 days 天內已出分的作業／測驗成績（供防窺成績總覽使用）。"""
     try:
         res = _login_session()
@@ -189,8 +194,8 @@ def fetch_recent_gradescope_grades(days: int = 7, limit: int = 15) -> list[dict[
 
         grades: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
-        now_ms = int(config.get_taipei_now().timestamp() * 1000)
-        cutoff_ms = now_ms - days * 86400 * 1000
+        now_ms = int((now or config.get_taipei_now()).timestamp() * 1000)
+        cutoff_ms = now_ms - round(days * 86400 * 1000)
 
         for c_el in course_links:
             href = (c_el.get("href") or "").strip()
@@ -207,8 +212,11 @@ def fetch_recent_gradescope_grades(days: int = 7, limit: int = 15) -> list[dict[
             short_cname = _short_course_label(raw_cname)
             course_url = f"{GRADESCOPE_BASE}{href}"
 
-            c_res = sess.get(course_url, timeout=15)
-            if c_res.status_code != 200:
+            try:
+                c_res = sess.get(course_url, timeout=15)
+                c_res.raise_for_status()
+            except requests.RequestException as exc:
+                logger.warning("略過無法讀取的 Gradescope 課程：%s", type(exc).__name__)
                 continue
             c_soup = BeautifulSoup(c_res.text, "html.parser")
 
@@ -235,16 +243,22 @@ def fetch_recent_gradescope_grades(days: int = 7, limit: int = 15) -> list[dict[
                     else course_url
                 )
 
-                # 取日期供排序（優先截止時間，其次釋出時間）；超過保留天數即略過
-                due_el = row.select_one("time.submissionTimeChart--dueDate") or row.select_one("time.submissionTimeChart--releaseDate")
-                dt = _parse_gs_due(due_el.get("datetime") if due_el else None)
+                # 列表未提供評分時間時，明示以截止／開放時間估算，不能把未來日期當成已出分時間。
+                dt = None
+                for selector, label in (("time.submissionTimeChart--gradedDate", "評分"),
+                                        ("time.submissionTimeChart--dueDate", "截止估算"),
+                                        ("time.submissionTimeChart--releaseDate", "開放估算")):
+                    el = row.select_one(selector)
+                    dt = _parse_gs_due(el.get("datetime") if el else None)
+                    if dt is not None:
+                        break
                 if dt is None:
                     continue
                 dt_tp = dt.astimezone(config.TAIPEI_TZ)
                 graded_ms = int(dt_tp.timestamp() * 1000)
-                if graded_ms < cutoff_ms:
+                if not cutoff_ms <= graded_ms <= now_ms:
                     continue
-                graded_display = dt_tp.strftime("%m/%d (%a)")
+                graded_display = dt_tp.strftime("%m/%d (%a)") + f"（{label}）"
 
                 slug = hashlib.md5(f"{cid}:{raw_title}".encode("utf-8")).hexdigest()[:10]
                 gid = f"gsg_{cid}_{slug}"
@@ -276,5 +290,5 @@ def fetch_recent_gradescope_grades(days: int = 7, limit: int = 15) -> list[dict[
         logger.info("Gradescope 共偵測到 %d 筆已出分成績。", len(grades))
         return grades[:limit]
     except Exception as exc:
-        logger.warning("抓取 Gradescope 成績失敗（略過，不影響主流程）：%s", exc)
+        logger.warning("抓取 Gradescope 成績失敗（略過，不影響主流程）：%s", type(exc).__name__)
         return []

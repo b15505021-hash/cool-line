@@ -11,7 +11,7 @@ import os
 import re
 from datetime import datetime
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import bs4
 import requests
@@ -28,15 +28,15 @@ _DUE_RE = re.compile(
 
 
 def _parse_webwork_due(status_text: str) -> datetime | None:
-    m = _DUE_RE.search(status_text or "")
+    m = _DUE_RE.search(status_text) if isinstance(status_text, str) else None
     if not m:
         return None
     date_part = m.group(1)
-    time_part = m.group(2).replace(" ", "").upper()
+    time_part = re.sub(r"\s+", "", m.group(2)).upper()
     try:
         naive = datetime.strptime(f"{date_part} {time_part}", "%m/%d/%Y %I:%M%p")
         return naive.replace(tzinfo=config.TAIPEI_TZ)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -51,6 +51,9 @@ def _parse_grades(session: requests.Session, base_url: str, home_soup: bs4.Beaut
 
     grades_url = urljoin(base_url, grades_link.get("href"))
     try:
+        target = urlsplit(grades_url)
+        if target.scheme != "https" or target.netloc != urlsplit(base_url).netloc:
+            return percents, progress
         rg = session.get(grades_url, timeout=20)
         if not rg.ok:
             return percents, progress
@@ -68,10 +71,10 @@ def _parse_grades(session: requests.Session, base_url: str, home_soup: bs4.Beaut
                 score_num = int(float(score_str))
                 out_num = int(float(out_of_str))
                 progress[set_name] = f"{score_num}/{out_num}"
-            except ValueError:
+            except (ValueError, OverflowError):
                 continue
     except Exception as exc:
-        logger.warning("讀取 WeBWorK 成績頁失敗（仍會繼續抓作業列表）：%s", exc)
+        logger.warning("讀取 WeBWorK 成績頁失敗（仍會繼續抓作業列表）：%s", type(exc).__name__)
 
     return percents, progress
 
@@ -84,6 +87,16 @@ def fetch_unsubmitted_webwork_tasks() -> list[dict[str, Any]]:
     if not (ww_url and ww_user and ww_pw):
         return []
 
+    # 舊安裝精靈使用 http 範例；先升級再送出密碼，不降級重試。
+    ww_url = re.sub(r"^http://", "https://", ww_url, flags=re.I)
+    try:
+        base = urlsplit(ww_url)
+    except ValueError:
+        logger.warning("WeBWorK 課程網址格式錯誤。")
+        return []
+    if base.scheme != "https" or not base.hostname or base.username is not None or base.query or base.fragment:
+        logger.warning("WeBWorK 請使用不含登入參數的 HTTPS 課程網址。")
+        return []
     if not ww_url.endswith("/"):
         ww_url += "/"
 
@@ -93,8 +106,15 @@ def fetch_unsubmitted_webwork_tasks() -> list[dict[str, Any]]:
             ww_url,
             data={"user": ww_user, "passwd": ww_pw},
             timeout=20,
+            allow_redirects=False,
         )
-        if not resp.ok:
+        if resp.status_code in (301, 302, 303):
+            target = urlsplit(urljoin(ww_url, resp.headers.get("Location", "")))
+            if target.scheme != "https" or target.netloc != base.netloc:
+                logger.warning("WeBWorK 登入轉址異常，已停止。")
+                return []
+            resp = session.get(target.geturl(), timeout=20)
+        if not resp.ok or resp.is_redirect:
             logger.warning("WeBWorK 連線失敗（HTTP %s）", resp.status_code)
             return []
 
@@ -131,7 +151,11 @@ def fetch_unsubmitted_webwork_tasks() -> list[dict[str, Any]]:
             prog = progress.get(set_name, "")
             prog_suffix = f" ({prog})" if prog else ""
             raw_title = f"WeBWorK {set_name}{prog_suffix}"
-            set_url = urljoin(ww_url, link.get("href")) if link else ww_url
+            # 登入後的連結可能附帶 user、key 等工作階段參數，不能同步到 GAS 或 LINE。
+            parsed = urlsplit(urljoin(ww_url, link.get("href")) if link else ww_url)
+            set_url = ww_url
+            if parsed.scheme == "https" and parsed.netloc == base.netloc:
+                set_url = parsed._replace(query="", fragment="").geturl()
 
             tasks.append(
                 {
@@ -150,5 +174,5 @@ def fetch_unsubmitted_webwork_tasks() -> list[dict[str, Any]]:
         logger.info("WeBWorK 共偵測到 %d 筆未完成開放中作業。", len(tasks))
         return tasks
     except Exception as exc:
-        logger.warning("抓取 WeBWorK 發生錯誤（不影響 COOL 主流程）：%s", exc)
+        logger.warning("抓取 WeBWorK 發生錯誤（不影響 COOL 主流程）：%s", type(exc).__name__)
         return []

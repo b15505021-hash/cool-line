@@ -29,7 +29,11 @@
 ---
 
 ## 程式碼審查意見（Codex 填寫）
-- **審查時間**：（尚無紀錄）
-- **審查結果**：（待 Codex 審查）
-- **已直接修復的問題**：無
-- **遺留建議／下一步注意事項**：無
+- **審查時間**　2026-12-15 10:19（台北），基準 dcdaf02。
+- **晨報診斷**　12/12、12/13 的 [Actions 紀錄](https://github.com/b15505021-hash/cool-line/actions/runs/49073839284) 顯示 GAS 回覆 SYNC_OK，但 last_morning_date 仍為 12/09。12/13 有一輪在台北 13:53 才啟動，超過當時 11:00 的截止時間。原 GAS 在 LINE 成功前就寫入日期，失敗會擋住同日重試。未取得線上 GAS 觸發器及 LINE 回應紀錄，無法認定歷次漏發都出於同一原因。
+- **排程修復**　GAS 以台北日期加鎖去重，晨報及睡前提醒皆於 LINE 接受後才標記。08:00 至 10:59 的五分鐘巡檢會先檢查晨報，Actions 增加 09:17 備援。排程同步在 08:00 至 17:59 可補發，手動同步不占用晨報標記。觸發時間仍可能受平台延遲影響。
+- **訊息及儲存**　Push、Reply 共用空值、文字、動作與 UTF-8 容量檢查。單卡與輪播預留餘量，過大時減列或改傳文字。成績卡保留零分，忽略無效統計，揭曉通知預覽隱藏分數。屬性維持每筆 7,500 bytes 上限，清單可能省略超量項目。
+- **同步及爬蟲**　驗證 SYNC_OK，成績抓取異常時仍同步待辦。近七天採含端點的 168 小時區間，排除未來及缺少日期的成績。Canvas 無時區視為 UTC，Gradescope 無時區視為台北，缺評分時間以截止或開放時間估算並標示，可能漏掉延後公布的成績。WeBWorK 自動升級舊 HTTP 網址、移除連結工作階段參數，不支援 HTTPS 的站點會略過。
+- **分享包**　重建專案內 HTML 與 ZIP。限定白名單、核對 CONFIG、環境樣板與 SHA-256，移除瀏覽器權杖草稿。快速更新不呼叫 Secrets API，精靈遇既有倉庫停止安裝，CLI 保留已存在的 Secrets。變更既有密碼請至 GitHub 設定。檔案雜湊不等同來源簽章，檢查與建立 Secret 期間應避免同時修改。
+- **驗證**　python -m py_compile、python -m unittest discover -s tests（6 項）、node tests/gas.cjs、node tests/wizard.cjs、ZIP 解壓與白名單內容比對、git check-ignore、git diff --check 通過。模擬 LINE 429 後重試、併發、超長多語訊息、時間邊界、個別課程逾時、工作階段參數與分享包竄改。
+- **部署交接**　僅本機提交，未推送、部署、登入課程平台或傳送實際 LINE 訊息。請由 Antigravity 更新 GitHub 工作流與既有 GAS 部署，檢查授權、三個觸發器、LINE 配額、WeBWorK HTTPS 相容性及次日晨報實收。可參照 [LINE 訊息規格](https://developers.line.biz/en/reference/messaging-api/nojs)、[GAS 配額](https://developers.google.com/apps-script/guides/services/quotas) 和 [排程說明](https://developers.google.com/apps-script/guides/triggers/installable)。

@@ -28,6 +28,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 PACK_DIR = Path(__file__).resolve().parent
 REPO_DIR = PACK_DIR / "repo"
+UPLOAD_HASHES = {}  # 建置時填入核准路徑與 SHA-256
 
 ALLOWED_KEYS = {
     "line_token",
@@ -329,7 +330,7 @@ def cmd_status(as_json: bool = False) -> int:
                     local_file = REPO_DIR / rel
                     if not local_file.is_file():
                         continue
-                    local_sha = git_blob_sha(local_file.read_bytes())
+                    local_sha = git_blob_sha(local_file.read_text(encoding="utf-8").encode())
                     c_res = gh("GET", f"/repos/{gh_owner}/{repo_name}/contents/{rel}", gh_token)
                     if c_res.status_code != 200 or c_res.json().get("sha") != local_sha:
                         outdated.append(rel)
@@ -489,10 +490,19 @@ def _upload_repo_tree(gh_token: str, owner: str, repo_name: str, branch: str) ->
     if not REPO_DIR.is_dir():
         raise FileNotFoundError(f"找不到 repo 程式目錄：{REPO_DIR}")
 
+    sources = {}
+    for rel, expected in UPLOAD_HASHES.items():
+        content = (REPO_DIR / rel).read_text(encoding="utf-8")
+        if hashlib.sha256(content.encode()).hexdigest() != expected:
+            raise ValueError(f"分享包內容已變更，停止上傳：{rel}")
+        sources[rel] = content
+    if "README.md" not in sources:
+        raise ValueError("缺少上傳白名單，請使用完整安裝包")
+
     ref_res = gh("GET", f"/repos/{owner}/{repo_name}/git/ref/heads/{branch}", gh_token)
     if ref_res.status_code in (404, 409):
         print("  ℹ️ 偵測到空倉庫，先初始化 README.md...")
-        readme_bytes = (REPO_DIR / "README.md").read_bytes()
+        readme_bytes = sources["README.md"].encode()
         init_res = gh(
             "PUT",
             f"/repos/{owner}/{repo_name}/contents/README.md",
@@ -517,18 +527,13 @@ def _upload_repo_tree(gh_token: str, owner: str, repo_name: str, branch: str) ->
     base_tree_sha = commit_res.json()["tree"]["sha"]
 
     tree_entries: list[dict[str, str]] = []
-    for file_path in sorted(REPO_DIR.rglob("*")):
-        if not file_path.is_file():
-            continue
-        rel = file_path.relative_to(REPO_DIR).as_posix()
-        if "__pycache__/" in rel:
-            continue
+    for rel, content in sources.items():
         tree_entries.append(
             {
                 "path": rel,
                 "mode": "100644",
                 "type": "blob",
-                "content": file_path.read_text(encoding="utf-8"),
+                "content": content,
             }
         )
 
@@ -583,14 +588,17 @@ def cmd_deploy_github(skip_secrets: bool = False, only_secrets: bool = False) ->
         print("❌ 尚未設定 github_token。", file=sys.stderr)
         return 1
 
-    if not gh_owner:
-        u_res = gh("GET", "/user", gh_token)
-        if not u_res.ok:
-            print(f"❌ 無法驗證 GitHub 帳號（HTTP {u_res.status_code}）。", file=sys.stderr)
-            return 1
-        gh_owner = u_res.json()["login"]
-        state["github_owner"] = gh_owner
-        save_state(state)
+    user = gh("GET", "/user", gh_token)
+    if not user.ok or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", repo_name):
+        print("❌ 無法驗證 GitHub 帳號或倉庫名稱。", file=sys.stderr)
+        return 1
+    login = user.json()["login"]
+    if gh_owner and gh_owner.lower() != login.lower():
+        print("❌ 授權帳號與安裝紀錄不符，停止部署。", file=sys.stderr)
+        return 1
+    gh_owner = login
+    state["github_owner"] = login
+    save_state(state)
 
     ntu_pw = os.environ.get("NTU_PASSWORD", "")
     ntu_id = str(state.get("ntu_student_id") or "").strip()
@@ -639,6 +647,8 @@ def cmd_deploy_github(skip_secrets: bool = False, only_secrets: bool = False) ->
         if not repo_res.ok:
             print(f"❌ 無法讀取既有倉庫（HTTP {repo_res.status_code}）：{repo_res.text}", file=sys.stderr)
             return 1
+        if repo_res.json()["full_name"].lower() != f"{gh_owner}/{repo_name}".lower():
+            raise RuntimeError("倉庫歸屬不符，停止部署")
         branch = repo_res.json().get("default_branch") or "main"
         print(f"  ℹ️ 倉庫已存在，使用既有分支 {branch}")
     else:
@@ -672,6 +682,12 @@ def cmd_deploy_github(skip_secrets: bool = False, only_secrets: bool = False) ->
             )
 
         for sec_name, sec_val in secret_pairs:
+            check = gh("GET", f"/repos/{gh_owner}/{repo_name}/actions/secrets/{sec_name}", gh_token)
+            if check.ok:
+                print(f"  保留既有 Secret：{sec_name}")
+                continue
+            if check.status_code != 404:
+                raise RuntimeError("無法確認 Secret 狀態，停止寫入")
             enc_val = _encrypt_secret(pub_key_b64, sec_val)
             put_sec = gh(
                 "PUT",
@@ -768,7 +784,7 @@ def cmd_run_test(timeout_sec: int = 180) -> int:
             step_info = ", ".join(failed_steps) if failed_steps else str(conclusion)
             print(f"❌ 測試失敗（{conclusion}）｜失敗步驟：{step_info}")
             print(f"   詳細紀錄：{run_url}")
-            print("💡 最常見原因是台大帳密錯誤 → 重新詢問密碼後執行 `deploy-github --only-secrets` 再 `run-test`")
+            print("💡 最常見原因是台大帳密錯誤 → 請至 GitHub Actions Secrets 修正 再 `run-test`")
             print("RESULT=failure")
             return 1
 
@@ -793,7 +809,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_deploy = sub.add_parser("deploy-github", help="建立／更新 GitHub 倉庫並本機加密寫入 Secrets")
     p_deploy.add_argument("--skip-secrets", action="store_true", help="只更新程式碼，不覆蓋 Secrets")
-    p_deploy.add_argument("--only-secrets", action="store_true", help="只更新台大帳密 Secrets，不重傳程式碼")
+    p_deploy.add_argument("--only-secrets", action="store_true", help="只補上缺少的台大帳密 Secrets，不重傳程式碼")
 
     p_run = sub.add_parser("run-test", help="觸發並輪詢首次 GitHub Actions 爬蟲結果")
     p_run.add_argument("--timeout", type=int, default=180, help="最長等待秒數（預設 180）")

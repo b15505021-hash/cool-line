@@ -173,12 +173,7 @@ description: 引導並自動安裝／接續安裝／修復 COOL-LINE（台大 NT
 2. 根據結果處理：
    - **`RESULT=success`**：執行一次 `python installer.py status` 確認 `NEXT_STEP=done`。
    - **`RESULT=failure`**：向使用者說明失敗的步驟名稱與 GitHub Actions 連結：
-     - 若失敗步驟是 `執行 NTU COOL 自動登入與未繳交同步`，**最常見原因是台大計中帳號或密碼打錯**！請再次向使用者確認學號／密碼，然後只更新帳密並重測：
-       ```powershell
-       # 先確認 ntu_student_id 正確（若有需要可重 set）
-       $env:NTU_PASSWORD='<密碼>'; python installer.py deploy-github --only-secrets
-       python installer.py run-test
-       ```
+     - 若失敗步驟是 `執行 NTU COOL 自動登入與未繳交同步`，**最常見原因是台大計中帳號或密碼打錯**！請使用者在 GitHub Actions Secrets 修正帳密，再跑 `python installer.py run-test`。安裝器會保留既有 Secrets。
 
 ---
 
@@ -199,4 +194,4 @@ description: 引導並自動安裝／接續安裝／修復 COOL-LINE（台大 NT
 | **LINE Token 驗證失敗 / 只有 32 碼** | 誤複製到 Basic settings 裡的 `Channel secret`！請切到 **Messaging API** 分頁最底部點 **Issue** 取得超長的 `Channel access token`。 |
 | **`deploy-github` 回 403 / 404 且卡在 workflow** | 產生 GitHub Token 時漏勾選 `workflow` 權限！請重新用 `scopes=repo,workflow` 連結產生並 `set github_token`。 |
 | **Google 跳出「尚未驗證這個應用程式」** | 個人自架 Apps Script 必經安全提醒：請使用者自己點「進階」→「前往『...』（不安全）」→「允許」。 |
-| **重跑或接續安全嗎？** | `installer.py` 的全部指令皆設計為**冪等（Idempotent）**，隨時可以安心重跑、覆蓋修正，不會弄壞既有倉庫。 |
+| **重跑或接續安全嗎？** | `installer.py` 的全部指令皆設計為**冪等（Idempotent）**，重跑時僅補上缺少的 Secrets，程式碼會以安裝包版本更新。 |

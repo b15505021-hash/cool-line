@@ -5,7 +5,7 @@
  * 2. 雙雲端防衝突保護：當 GitHub Actions (Canvas API) 啟用時，GAS 不再用 .ics 把已繳交作業塞回清單
  * 3. 永久保留「完成」勾勾：在 LINE 手動打勾完成的項目，下次雲端同步不會被洗掉
  * 4. 點擊任一作業／考試標題，直接以手機外部瀏覽器（Safari/Chrome）開啟該作業繳交頁
- * 5. 防重複早報：若 07:55 GitHub Actions 已發送今日死線警報，08:00 GAS 不會重複推播第二次
+ * 5. 台北 08:00 起由巡檢補發晨報，LINE 成功後才記錄日期。
  */
 
 // ==================== 設定區（支援雲端自動記憶，貼過一次或跑過 cloud_sync 即永久保存） ====================
@@ -30,10 +30,17 @@ const PROP_PENDING_CAT_KEY = 'COOL_PENDING_PICKED_CAT';
 const PROP_LAST_CANVAS_SYNC = 'COOL_LAST_CANVAS_SYNC_MS';
 const PROP_LAST_MORNING_DATE = 'COOL_LAST_MORNING_PUSH_DATE';
 const PROP_LAST_WEEKLY_DATE = 'COOL_LAST_WEEKLY_PUSH_DATE';
-const COOL_LINE_VERSION = '2026.11.28';
+const COOL_LINE_VERSION = '2026.12.15';
 const MAX_STORED_IDS = 150;
 const MAX_STORED_TASKS = 30;
 const SAFE_PROP_BYTES = 7500;
+
+function setCheckedProperty_(props, key, value) {
+  if (!value || Utilities.newBlob(value).getBytes().length > SAFE_PROP_BYTES) {
+    throw new Error('無效或過大的屬性：' + key);
+  }
+  props.setProperty(key, value);
+}
 
 /**
  * 智慧讀取金鑰：若程式碼內有填寫有效值，自動存入雲端屬性；若為預設範本字，自動從雲端屬性讀取！
@@ -46,7 +53,7 @@ function getSecret_(key) {
 
   if (!isPlaceholder) {
     if (props.getProperty(propKey) !== codeVal) {
-      props.setProperty(propKey, codeVal);
+      setCheckedProperty_(props, propKey, codeVal);
     }
     return codeVal;
   }
@@ -63,6 +70,12 @@ function hasRecentCanvasSync_() {
  * 排程 1（每 5 分鐘）：偵測 Gmail 即時新公告／突襲通知並推播
  */
 function checkCoolUpdates() {
+  // 在 Gmail 查詢前執行，避免信箱授權或配額問題中斷晨報。
+  const hour = Number(Utilities.formatDate(new Date(), 'Asia/Taipei', 'H'));
+  if (hour >= 8 && hour < 11) {
+    try { sendDailyMorningBriefing(); }
+    catch (err) { Logger.log('晨報未完成，下次巡檢重試。'); }
+  }
   const notifiedIds = loadNotifiedIds_();
   const tasks = loadTasks_();
   const canvasMode = hasRecentCanvasSync_();
@@ -191,7 +204,22 @@ function checkCoolUpdates() {
 /**
  * 排程 2（每天早上 8 點）：早安問候與備援提醒（自動避開與 GitHub Actions 重複推播）
  */
-function sendDailyMorningBriefing() {
+function sendDailyMorningBriefing(event) {
+  // 舊的每日觸發器可能沿用其他時區。
+  const hour = Number(Utilities.formatDate(new Date(), 'Asia/Taipei', 'H'));
+  if (event && event.triggerUid && (hour < 8 || hour >= 11)) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return 'busy';
+  try {
+    const today = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd');
+    if (PropertiesService.getScriptProperties().getProperty(PROP_LAST_MORNING_DATE) === today) return;
+    pushMorningBriefing_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function pushMorningBriefing_() {
   const tasks = loadTasks_();
   const canvasMode = hasRecentCanvasSync_();
   if (!canvasMode) {
@@ -208,7 +236,7 @@ function sendDailyMorningBriefing() {
 
   const sortedTasks = sortTasks_(tasks);
   const dueToday = sortedTasks.filter((t) => {
-    if (t.done || !t.dueMs) return false;
+    if (t.done || !t.dueMs || t.dueMs < now.getTime()) return false;
     return Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'yyyy-MM-dd') === todayStr;
   });
   const dueInTwoDays = sortedTasks.filter((t) => {
@@ -217,18 +245,6 @@ function sendDailyMorningBriefing() {
   });
 
   const props = PropertiesService.getScriptProperties();
-  if (props.getProperty(PROP_LAST_MORNING_DATE) === todayStr) {
-    Logger.log('今日已發送過早報／早安報平安，略過重複發送。');
-    return;
-  }
-
-  // 只認今日是否已實際發送過早報，不再因為剛同步過就誤跳過早報
-  const lastMorningDate = props.getProperty(PROP_LAST_MORNING_DATE);
-  if (lastMorningDate === todayStr) {
-    Logger.log('今日已發送過早報／早安報平安，略過重複發送。');
-    return;
-  }
-
   const hourNum = Number(Utilities.formatDate(now, 'Asia/Taipei', 'H'));
   const greetIcon = hourNum >= 5 && hourNum < 11 ? '☀️' : hourNum >= 11 && hourNum < 18 ? '🌤️' : '🌙';
   const greetWord = hourNum >= 5 && hourNum < 11 ? '早安' : hourNum >= 11 && hourNum < 18 ? '午安' : '晚安';
@@ -262,8 +278,10 @@ function sendDailyMorningBriefing() {
     msgText = sections.join('\n\n');
   }
 
-  props.setProperty(PROP_LAST_MORNING_DATE, todayStr);
-  pushLineMessages_([{ type: 'text', text: msgText, quickReply: buildQuickReplyBar_() }]);
+  if (!pushLineMessages_([{ type: 'text', text: msgText, quickReply: buildQuickReplyBar_() }])) {
+    throw new Error('LINE 未接受晨報，保留重試。');
+  }
+  setCheckedProperty_(props, PROP_LAST_MORNING_DATE, todayStr);
 }
 
 function importPastCoolTasks(fastMode) {
@@ -328,7 +346,7 @@ function testLinePush() {
   Logger.log(ok ? '測試推播成功！' : '測試推播失敗，請檢查執行紀錄。');
 }
 
-const PROP_TRIGGERS_CHECKED = 'COOL_TRIGGERS_V2_CHECKED_MS';
+const PROP_TRIGGERS_CHECKED = 'COOL_TRIGGERS_V3_CHECKED_MS';
 const PROP_LAST_NIGHT_DATE = 'COOL_LAST_NIGHT_PUSH_DATE';
 
 /**
@@ -364,10 +382,9 @@ function sendNightDeadlineAlert() {
     detail: '🔥 今日死線即將到期，請盡快至 NTU COOL 確認繳交！',
   }));
 
-  props.setProperty(PROP_LAST_NIGHT_DATE, todayStr);
   const flex = buildAlertFlexMessage_(alerts, `🔥 睡前搶救提醒（${todayLabel}）`);
   flex.quickReply = buildQuickReplyBar_();
-  pushLineMessages_([flex]);
+  if (pushLineMessages_([flex])) setCheckedProperty_(props, PROP_LAST_NIGHT_DATE, todayStr);
 }
 
 /**
@@ -385,12 +402,12 @@ function ensureTriggersInstalled_() {
       ScriptApp.newTrigger('checkCoolUpdates').timeBased().everyMinutes(5).create();
     }
     if (!existing.includes('sendDailyMorningBriefing')) {
-      ScriptApp.newTrigger('sendDailyMorningBriefing').timeBased().everyDays(1).atHour(8).create();
+      ScriptApp.newTrigger('sendDailyMorningBriefing').timeBased().inTimezone('Asia/Taipei').everyDays(1).atHour(8).create();
     }
     if (!existing.includes('sendNightDeadlineAlert')) {
-      ScriptApp.newTrigger('sendNightDeadlineAlert').timeBased().everyDays(1).atHour(22).create();
+      ScriptApp.newTrigger('sendNightDeadlineAlert').timeBased().inTimezone('Asia/Taipei').everyDays(1).atHour(22).create();
     }
-    props.setProperty(PROP_TRIGGERS_CHECKED, String(Date.now()));
+    setCheckedProperty_(props, PROP_TRIGGERS_CHECKED, String(Date.now()));
   } catch (err) {
     Logger.log('自動建立排程觸發條件略過：' + err);
   }
@@ -495,19 +512,18 @@ function doPost(e) {
 
       // 驗證身分（首次尚未設定 LINE_USER_ID 時允許自動綁定初始化）
       if (!currentUserId || currentUserId === payload.sync_secret) {
-        if (!currentUserId) props.setProperty('CFG_LINE_USER_ID', String(payload.sync_secret).trim());
-        if (payload.line_token) props.setProperty('CFG_LINE_CHANNEL_ACCESS_TOKEN', String(payload.line_token).trim());
-        if (payload.gemini_key) props.setProperty('CFG_GEMINI_API_KEY', String(payload.gemini_key).trim());
-        if (payload.mark_morning_date) props.setProperty(PROP_LAST_MORNING_DATE, String(payload.mark_morning_date).trim());
-        if (payload.mark_weekly_date) props.setProperty(PROP_LAST_WEEKLY_DATE, String(payload.mark_weekly_date).trim());
+        if (!currentUserId) setCheckedProperty_(props, 'CFG_LINE_USER_ID', String(payload.sync_secret).trim());
+        if (payload.line_token) setCheckedProperty_(props, 'CFG_LINE_CHANNEL_ACCESS_TOKEN', String(payload.line_token).trim());
+        if (payload.gemini_key) setCheckedProperty_(props, 'CFG_GEMINI_API_KEY', String(payload.gemini_key).trim());
+        if (payload.mark_morning_date) setCheckedProperty_(props, PROP_LAST_MORNING_DATE, String(payload.mark_morning_date).trim());
+        if (payload.mark_weekly_date) setCheckedProperty_(props, PROP_LAST_WEEKLY_DATE, String(payload.mark_weekly_date).trim());
 
         if (Array.isArray(payload.tasks)) {
-          props.setProperty(PROP_LAST_CANVAS_SYNC, String(Date.now()));
           const prevTasks = loadTasks_();
           const doneIds = new Set(prevTasks.filter((t) => t.done).map((t) => t.id));
           const manualTasks = prevTasks.filter((t) => t.id.startsWith('man_'));
 
-          const incoming = payload.tasks.map((t) => ({
+          const incoming = payload.tasks.filter(t => t && typeof t.id === 'string' && t.id.trim()).map((t) => ({
             id: t.id,
             title: t.title,
             category: t.category,
@@ -518,14 +534,25 @@ function doPost(e) {
           }));
 
           saveTasks_(incoming.concat(manualTasks));
+          setCheckedProperty_(props, PROP_LAST_CANVAS_SYNC, String(Date.now()));
         }
 
         if (Array.isArray(payload.grades)) {
           saveGrades_(payload.grades);
         }
 
+        // 排程延遲或每日觸發器失效時，也經由同一把鎖檢查並補發。
+        let morningBusy = false;
+        if (payload.check_morning === true && Array.isArray(payload.tasks)) {
+          const hour = Number(Utilities.formatDate(new Date(), 'Asia/Taipei', 'H'));
+          if (hour >= 8 && hour < 18) {
+            try { morningBusy = sendDailyMorningBriefing() === 'busy'; }
+            catch (err) { Logger.log('GAS 補發失敗，交由同步端備援。'); }
+          }
+        }
         const stateResp = {
           status: 'SYNC_OK',
+          morning_busy: morningBusy,
           last_morning_date: props.getProperty(PROP_LAST_MORNING_DATE) || '',
           last_weekly_date: props.getProperty(PROP_LAST_WEEKLY_DATE) || '',
         };
@@ -722,7 +749,7 @@ function handleTextMessage_(event) {
   if (rawText.startsWith('新增') || rawText.startsWith('+')) {
     const body = rawText.replace(/^(新增待辦|新增|\+)\s*/, '').trim();
     if (!body) {
-      props.setProperty(PROP_PENDING_DATE_KEY, 'WAIT_ONE_LINE');
+      setCheckedProperty_(props, PROP_PENDING_DATE_KEY, 'WAIT_ONE_LINE');
       props.deleteProperty(PROP_PENDING_CAT_KEY);
       replyRaw_(event.replyToken, [
         {
@@ -842,7 +869,7 @@ function handlePostback_(event) {
   if (action === 'pick_date' && event.postback.params && event.postback.params.datetime) {
     const dt = new Date(event.postback.params.datetime + ':00+08:00');
     const props = PropertiesService.getScriptProperties();
-    props.setProperty(PROP_PENDING_DATE_KEY, dt.toISOString());
+    setCheckedProperty_(props, PROP_PENDING_DATE_KEY, dt.toISOString());
     props.deleteProperty(PROP_PENDING_CAT_KEY);
     const display = Utilities.formatDate(dt, 'Asia/Taipei', 'MM/dd (EEE) HH:mm');
     replyRaw_(event.replyToken, [buildPickCategoryFlex_(display)]);
@@ -851,7 +878,7 @@ function handlePostback_(event) {
 
   if (action === 'pick_cat' && params.cat) {
     const props = PropertiesService.getScriptProperties();
-    props.setProperty(PROP_PENDING_CAT_KEY, params.cat);
+    setCheckedProperty_(props, PROP_PENDING_CAT_KEY, params.cat);
     const label = params.cat === 'exam' ? '⚡ 考試／小考' : '📝 作業／報告';
     replyRaw_(event.replyToken, [
       {
@@ -1040,7 +1067,7 @@ function buildChecklistBubble_(tasks, filter, customTitle) {
   const now = new Date();
   const sevenDaysEndMs = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 8).getTime() - 1;
   const urgent7DaysCount = pendingList.filter((t) => t.dueMs && t.dueMs <= sevenDaysEndMs).length;
-  // 確保 7 天內截止的所有未完成項目 100% 全部顯示（至少顯示 8 筆）
+  // 優先顯示近期項目，超過容量時提示省略。
   const maxShow = Math.max(8, urgent7DaysCount);
   const displayItems = pendingList.concat(doneList).slice(0, maxShow);
 
@@ -1130,6 +1157,9 @@ function buildChecklistBubble_(tasks, filter, customTitle) {
     });
   }
 
+  if (displayItems.length < filtered.length) {
+    bodyContents.push({ type: 'text', text: '另有 ' + (filtered.length - displayItems.length) + ' 項未列出', size: 'xs' });
+  }
   const footerContents = [
     {
       type: 'button',
@@ -1600,6 +1630,8 @@ function parseIcsDate_(val) {
 }
 
 function buildAlertFlexMessage_(alerts, customTitle) {
+  alerts = Array.isArray(alerts) ? alerts.filter(Boolean) : [];
+  if (!alerts.length) alerts.push({ title: '目前沒有新通知' });
   const hasExam = alerts.some((item) => item.category === 'exam');
   const allGrades = alerts.every((item) => item.category === 'grade');
 
@@ -1637,14 +1669,14 @@ function buildAlertFlexMessage_(alerts, customTitle) {
     const cardContents = [
       {
         type: 'text',
-        text: item.type || '📢 公告',
+        text: lineText_(item.type, 30, '📢 公告'),
         size: 'xxs',
         weight: 'bold',
         color: badgeColor,
       },
       {
         type: 'text',
-        text: item.title || 'NTU COOL 通知',
+        text: lineText_(item.title, 120, 'NTU COOL 通知'),
         size: 'sm',
         weight: 'bold',
         color: '#0F172A',
@@ -1655,7 +1687,7 @@ function buildAlertFlexMessage_(alerts, customTitle) {
     if (item.dueText) {
       cardContents.push({
         type: 'text',
-        text: `⏰ 期限：${item.dueText}`,
+        text: `⏰ 期限：${lineText_(item.dueText, 60)}`,
         size: 'xs',
         weight: 'bold',
         color: item.category === 'exam' ? '#B91C1C' : '#D97706',
@@ -1666,7 +1698,7 @@ function buildAlertFlexMessage_(alerts, customTitle) {
     if (item.detail) {
       cardContents.push({
         type: 'text',
-        text: item.detail,
+        text: lineText_(item.detail, 140),
         size: 'xs',
         color: '#334155',
         wrap: true,
@@ -1747,6 +1779,58 @@ function pushMergedLineAlert_(alerts) {
   return pushLineMessages_([flexMsg]);
 }
 
+function lineText_(value, limit, fallback = '—') {
+  const text = String(value == null ? '' : value).trim() || fallback;
+  if (text.length <= limit) return text;
+  return text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
+
+function byteSize_(value) {
+  return Utilities.newBlob(JSON.stringify(value)).getBytes().length;
+}
+
+// Push 與 Reply 共用最後一道檢查。保留可顯示的列，避免整張卡被 LINE 拒收。
+function prepareLineMessage_(msg) {
+  if (msg.type === 'text') msg.text = lineText_(msg.text, 5000);
+  if (msg.type !== 'flex') return msg;
+  msg.altText = lineText_(msg.altText, 400, 'COOL-LINE');
+  const bubbles = msg.contents.type === 'carousel' ? msg.contents.contents : [msg.contents];
+  function clean(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'text') node.text = lineText_(node.text, 500);
+    if (node.label != null) node.label = lineText_(node.label, 20);
+    if (node.type === 'uri' && (!/^https?:\/\/[^\s]+$/i.test(node.uri) || node.uri.length > 1000)) {
+      node.uri = 'https://cool.ntu.edu.tw';
+    }
+    if (node.type === 'postback' && (!node.data || node.data.length > 300)) {
+      node.type = 'message';
+      node.text = node.data && node.data.includes('gid=') ? '查成績' : '清單';
+      node.label = node.text;
+      delete node.data;
+      delete node.displayText;
+    }
+    Object.keys(node).forEach(k => clean(node[k]));
+  }
+  clean(msg.contents);
+  // 只有整組過大時才平均分配各頁容量。
+  const budget = bubbles.length > 1 && byteSize_(msg.contents) > 49000
+    ? Math.floor(48500 / bubbles.length) : 29000;
+  for (const bubble of bubbles) {
+    const rows = bubble.body.contents;
+    if (byteSize_(bubble) <= budget) continue;
+    const note = { type: 'text', text: '部分項目未列出，請至課程平台查看。', wrap: true, size: 'xs' };
+    do {
+      rows.pop();
+      if (rows.length && rows[rows.length - 1].type === 'separator') rows.pop();
+    } while (rows.length && byteSize_(bubble) > budget - 500);
+    rows.push(note);
+  }
+  if (bubbles.length > 12 || byteSize_(msg.contents) > 49000 || bubbles.some(b => byteSize_(b) > 29000)) {
+    return { type: 'text', text: msg.altText + '\n內容過長，請分別查詢作業、考試或成績。', quickReply: buildQuickReplyBar_() };
+  }
+  return msg;
+}
+
 function pushLineMessages_(messages) {
   const token = getSecret_('LINE_CHANNEL_ACCESS_TOKEN');
   const userId = getSecret_('LINE_USER_ID');
@@ -1758,10 +1842,10 @@ function pushLineMessages_(messages) {
     method: 'post',
     contentType: 'application/json',
     headers: { Authorization: `Bearer ${token}` },
-    payload: JSON.stringify({ to: userId, messages: messages }),
+    payload: JSON.stringify({ to: userId, messages: messages.map(prepareLineMessage_) }),
     muteHttpExceptions: true,
   });
-  if (res.getResponseCode() !== 200) Logger.log('LINE Push 失敗：' + res.getContentText());
+  if (res.getResponseCode() !== 200) Logger.log('LINE Push 失敗 HTTP ' + res.getResponseCode());
   return res.getResponseCode() === 200;
 }
 
@@ -1775,11 +1859,11 @@ function replyRaw_(replyToken, messages) {
     method: 'post',
     contentType: 'application/json',
     headers: { Authorization: `Bearer ${token}` },
-    payload: JSON.stringify({ replyToken: replyToken, messages: messages }),
+    payload: JSON.stringify({ replyToken: replyToken, messages: messages.map(prepareLineMessage_) }),
     muteHttpExceptions: true,
   });
   if (res.getResponseCode() !== 200) {
-    Logger.log('LINE Reply 失敗 (' + res.getResponseCode() + ')：' + res.getContentText());
+    Logger.log('LINE Reply 失敗 HTTP ' + res.getResponseCode());
   }
   return res.getResponseCode() === 200;
 }
@@ -1820,11 +1904,15 @@ function sortTasks_(tasks) {
 function loadTasks_() {
   const raw = PropertiesService.getScriptProperties().getProperty(PROP_TASKS_KEY);
   if (!raw) return [];
-  try { return JSON.parse(raw); } catch (e) { return []; }
+  try {
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list.filter(t => t && typeof t.id === 'string' &&
+      (t.dueMs == null || Number.isFinite(t.dueMs) && Math.abs(t.dueMs) <= 8640000000000000)) : [];
+  } catch (e) { return []; }
 }
 
 function saveTasks_(tasks) {
-  let list = sortTasks_(tasks).slice(0, MAX_STORED_TASKS);
+  const list = sortTasks_(tasks).filter(t => byteSize_([t]) <= SAFE_PROP_BYTES).slice(0, MAX_STORED_TASKS);
   let json = JSON.stringify(list);
   while (list.length > 0 && Utilities.newBlob(json).getBytes().length > SAFE_PROP_BYTES) {
     list.pop();
@@ -1846,7 +1934,7 @@ function loadNotifiedIds_() {
 }
 
 function saveNotifiedIds_(idSet) {
-  let arr = Array.from(idSet).slice(-MAX_STORED_IDS);
+  const arr = Array.from(idSet).filter(id => typeof id === 'string' && id.length <= 1000).slice(-MAX_STORED_IDS);
   let json = JSON.stringify(arr);
   while (arr.length > 0 && Utilities.newBlob(json).getBytes().length > SAFE_PROP_BYTES) {
     arr.shift();
@@ -1856,27 +1944,49 @@ function saveNotifiedIds_(idSet) {
 }
 
 
+function recentGrades_(list) {
+  const now = Date.now();
+  return Array.isArray(list) ? list.filter(g => g && g.id && Number.isFinite(g.gradedMs) &&
+    g.gradedMs >= now - 7 * 86400000 && g.gradedMs <= now) : [];
+}
+
 function loadGrades_() {
   const raw = PropertiesService.getScriptProperties().getProperty(PROP_GRADES_KEY);
   if (!raw) return [];
   try {
     const list = JSON.parse(raw);
     if (!Array.isArray(list)) return [];
-    const cutoff = Date.now() - 7 * 86400 * 1000;
-    return list.filter((g) => !g.gradedMs || Number(g.gradedMs) >= cutoff);
+    return recentGrades_(list);
   } catch (e) {
     return [];
   }
 }
 
 function saveGrades_(grades) {
-  let arr = Array.isArray(grades) ? grades.slice(0, 25) : [];
+  const arr = recentGrades_(grades).filter(g => byteSize_([g]) <= SAFE_PROP_BYTES).slice(0, 25);
   let json = JSON.stringify(arr);
   while (arr.length > 0 && Utilities.newBlob(json).getBytes().length > SAFE_PROP_BYTES) {
     arr.pop();
     json = JSON.stringify(arr);
   }
   PropertiesService.getScriptProperties().setProperty(PROP_GRADES_KEY, json);
+}
+
+function isScore_(v) {
+  return (typeof v === 'number' || typeof v === 'string') && String(v).trim() !== '' && Number.isFinite(Number(v));
+}
+
+function gradeView_(g) {
+  g = g || {};
+  const stats = {};
+  for (const k of ['min', 'max', 'mean', 'median', 'lower_q', 'upper_q']) {
+    if (g.stats && isScore_(g.stats[k])) stats[k] = Number(g.stats[k]);
+  }
+  return Object.assign({}, g, {
+    title: lineText_(g.title, 80, '未命名項目'), course: lineText_(g.course, 40, '未指定課程'),
+    grade: lineText_(g.grade, 60, ''), gradedDisplay: lineText_(g.gradedDisplay, 40, '時間未知'),
+    score: isScore_(g.score) ? Number(g.score) : null, pts: isScore_(g.pts) ? Number(g.pts) : null, stats
+  });
 }
 
 function fmtNum_(v) {
@@ -1887,6 +1997,7 @@ function fmtNum_(v) {
 }
 
 function buildStatsBox_(stats, myScore) {
+  stats = gradeView_({ stats }).stats;
   const cell = (label, val) => ({
     type: 'box',
     layout: 'vertical',
@@ -1912,13 +2023,13 @@ function buildStatsBox_(stats, myScore) {
   const maxV = Number(stats.max);
   const q1 = Number(stats.lower_q);
   const q3 = Number(stats.upper_q);
-  if (!isNaN(minV) && !isNaN(maxV) && maxV > minV && !isNaN(q1) && !isNaN(q3)) {
+  if (Number.isFinite(maxV - minV) && maxV > minV && minV <= q1 && q1 <= q3 && q3 <= maxV) {
     const span = maxV - minV;
     const leftPct = Math.max(0, Math.min(95, Math.round(((q1 - minV) / span) * 100)));
     const boxPct = Math.max(5, Math.min(100 - leftPct, Math.round(((q3 - q1) / span) * 100)));
     const rightPct = Math.max(0, 100 - leftPct - boxPct);
 
-    if (myScore !== null && myScore !== undefined && !isNaN(Number(myScore))) {
+    if (isScore_(myScore)) {
       const mePct = Math.max(2, Math.min(92, Math.round(((Number(myScore) - minV) / span) * 100)));
       contents.push({
         type: 'box',
@@ -1968,6 +2079,7 @@ function buildStatsBox_(stats, myScore) {
 }
 
 function buildGradesListFlex_(grades) {
+  grades = Array.isArray(grades) ? grades.filter(g => g && g.id).map(gradeView_) : [];
   const rows = [];
   if (!grades || grades.length === 0) {
     rows.push({
@@ -2071,7 +2183,8 @@ function buildGradesListFlex_(grades) {
 }
 
 function buildGradeBlindFlex_(g) {
-  const ptsStr = g.pts ? fmtNum_(g.pts) : '100';
+  g = gradeView_(g);
+  const ptsStr = fmtNum_(g.pts);
   const bodyContents = [
     {
       type: 'box',
@@ -2133,6 +2246,7 @@ function buildGradeBlindFlex_(g) {
 }
 
 function buildGradeRevealFlex_(g) {
+  g = gradeView_(g);
   const hasNum = g.score !== null && g.score !== undefined && !isNaN(Number(g.score));
   const scoreNum = hasNum ? Number(g.score) : null;
   const ptsNum = g.pts ? Number(g.pts) : null;
@@ -2188,7 +2302,7 @@ function buildGradeRevealFlex_(g) {
 
   return {
     type: 'flex',
-    altText: `🏆 成績揭曉：${g.course} ${g.title} ${scoreDisplay}`,
+    altText: '🏆 成績已揭曉，請在聊天室查看',
     quickReply: buildQuickReplyBar_(),
     contents: {
       type: 'bubble',
@@ -2291,6 +2405,7 @@ function buildPickCategoryFlex_(display) {
 }
 
 function buildGradesRevealAllFlex_(grades) {
+  grades = Array.isArray(grades) ? grades.filter(g => g && g.id).map(gradeView_) : [];
   const rows = [];
   if (!grades || grades.length === 0) {
     rows.push({ type: 'text', text: '目前尚無收錄的成績資料。', size: 'sm', color: '#475569', wrap: true });
