@@ -52,7 +52,7 @@ def _parse_grades(session: requests.Session, base_url: str, home_soup: bs4.Beaut
     grades_url = urljoin(base_url, grades_link.get("href"))
     try:
         target = urlsplit(grades_url)
-        if target.scheme != "https" or target.netloc != urlsplit(base_url).netloc:
+        if target.scheme not in ("http", "https") or target.netloc != urlsplit(base_url).netloc:
             return percents, progress
         rg = session.get(grades_url, timeout=20)
         if not rg.ok:
@@ -87,15 +87,14 @@ def fetch_unsubmitted_webwork_tasks() -> list[dict[str, Any]]:
     if not (ww_url and ww_user and ww_pw):
         return []
 
-    # 舊安裝精靈使用 http 範例；先升級再送出密碼，不降級重試。
-    ww_url = re.sub(r"^http://", "https://", ww_url, flags=re.I)
+    # 台大數學系 WeBWorK 僅開放 HTTP Port 80（HTTPS 443 會 ConnectTimeout），允許 http/https 但嚴格限制同源與禁止參數
     try:
         base = urlsplit(ww_url)
     except ValueError:
         logger.warning("WeBWorK 課程網址格式錯誤。")
         return []
-    if base.scheme != "https" or not base.hostname or base.username is not None or base.query or base.fragment:
-        logger.warning("WeBWorK 請使用不含登入參數的 HTTPS 課程網址。")
+    if base.scheme not in ("http", "https") or not base.hostname or base.username is not None or base.query or base.fragment:
+        logger.warning("WeBWorK 請使用不含登入參數的 HTTP/HTTPS 課程網址。")
         return []
     if not ww_url.endswith("/"):
         ww_url += "/"
@@ -110,7 +109,7 @@ def fetch_unsubmitted_webwork_tasks() -> list[dict[str, Any]]:
         )
         if resp.status_code in (301, 302, 303):
             target = urlsplit(urljoin(ww_url, resp.headers.get("Location", "")))
-            if target.scheme != "https" or target.netloc != base.netloc:
+            if target.scheme not in ("http", "https") or target.netloc != base.netloc:
                 logger.warning("WeBWorK 登入轉址異常，已停止。")
                 return []
             resp = session.get(target.geturl(), timeout=20)
@@ -154,7 +153,7 @@ def fetch_unsubmitted_webwork_tasks() -> list[dict[str, Any]]:
             # 登入後的連結可能附帶 user、key 等工作階段參數，不能同步到 GAS 或 LINE。
             parsed = urlsplit(urljoin(ww_url, link.get("href")) if link else ww_url)
             set_url = ww_url
-            if parsed.scheme == "https" and parsed.netloc == base.netloc:
+            if parsed.scheme in ("http", "https") and parsed.netloc == base.netloc:
                 set_url = parsed._replace(query="", fragment="").geturl()
 
             tasks.append(

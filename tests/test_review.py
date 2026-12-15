@@ -93,5 +93,5 @@ class SyncTests(unittest.TestCase):
                 text='<table><tr><td>1</td><td><a href="set1?key=private">HW</a></td>'
                      '<td>Open, due 12/15/2026 at 9:00 AM</td></tr></table>')
             tasks = ww.fetch_unsubmitted_webwork_tasks()
-            self.assertTrue(session.post.call_args.args[0].startswith("https://"))
+            self.assertEqual(session.post.call_args.args[0], "http://example.org/course/")
             self.assertNotIn("private", tasks[0]["url"])
