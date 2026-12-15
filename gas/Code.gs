@@ -98,6 +98,7 @@ function checkCoolUpdates() {
       const rawSubject = msg.getSubject() || 'NTU COOL 通知信';
       const cleanTitle = shortenTitle_(rawSubject);
       const plainBody = extractCleanBody_(msg);
+      const cancelled = isCancelledNotice_(rawSubject, plainBody);
       const category = classifyCategory_(rawSubject, plainBody);
 
       // 講義／檔案上傳通知信不推播，直接標記已處理避免重複掃描
@@ -108,10 +109,10 @@ function checkCoolUpdates() {
       }
 
       const summary = summarizeWithGemini_(rawSubject, plainBody);
-      const parsedDue = extractDueDateFromText_(rawSubject + ' ' + plainBody);
+      const parsedDue = cancelled ? null : extractDueDateFromText_(rawSubject + ' ' + plainBody);
 
       // 僅在未使用 Canvas API 同步時，才把信件猜測項目放進清單（避免污染精準清單）
-      if (!canvasMode && (category === 'exam' || category === 'homework')) {
+      if (!cancelled && !canvasMode && (category === 'exam' || category === 'homework')) {
         upsertTask_(tasks, {
           id: uid,
           title: cleanTitle,
@@ -306,11 +307,12 @@ function importPastCoolTasks(fastMode) {
       const uid = `mail_${msg.getId()}`;
       const rawSubject = msg.getSubject() || 'NTU COOL 通知信';
       const plainBody = extractCleanBody_(msg);
+      const cancelled = isCancelledNotice_(rawSubject, plainBody);
       const category = classifyCategory_(rawSubject, plainBody);
-      const parsedDue = extractDueDateFromText_(rawSubject + ' ' + plainBody);
+      const parsedDue = cancelled ? null : extractDueDateFromText_(rawSubject + ' ' + plainBody);
       const isExpired = parsedDue && parsedDue.dueMs < todayStartMs;
 
-      if ((category === 'exam' || category === 'homework') && !isExpired) {
+      if (!cancelled && (category === 'exam' || category === 'homework') && !isExpired) {
         const existed = tasks.some((t) => t.id === uid);
         upsertTask_(tasks, {
           id: uid,
@@ -1441,6 +1443,11 @@ function classifyCategory_(subject, body) {
   return 'notice';
 }
 
+function isCancelledNotice_(subject, body) {
+  const head = (subject + ' ' + body.slice(0, 120)).replace(/(?:不會|不|未|並未|沒有)(?:取消|停考|停課)|not cancel(?:l)?ed/gi, '');
+  return /(?:考試|測驗|課程|上課|作業|小考|實習|活動|術科)\s*(?:已|確定)?取消|取消.{0,12}(?:考試|測驗|課程|作業|小考|活動)|停考|停課|cancelled|canceled/i.test(head);
+}
+
 function extractDueDateFromText_(text) {
   if (!text) return null;
   const curYear = new Date().getFullYear();
@@ -1538,26 +1545,32 @@ function extractCleanBody_(msg) {
 }
 
 function summarizeWithGemini_(subject, body) {
-  const rawPreview = (body || subject || '').trim();
-  const fallback = () => `📌 ${rawPreview.slice(0, 50)}${rawPreview.length > 50 ? '...' : ''}`;
+  const content = (body || '').replace(/(?:您可以透過直接回復|您可以透過直接回覆|You can reply to this message|View announcement)[\s\S]*$/i, '')
+    .replace(/^主題\s*[：:]\s*/, '').replace(/\s+/g, ' ').trim();
+  function fallback(reason) {
+    Logger.log('Gemini 摘要未完成：' + reason);
+    const sentences = content.split(/[。！？\n]/).map(x => x.trim()).filter(Boolean);
+    const key = sentences.find(x => /取消|停課|改至|延期|截止|繳交|請於|無須|不需/.test(x));
+    return '📌 原文重點（' + reason + '） ' + lineText_(key || sentences[0] || subject, 66);
+  }
   const geminiKey = getSecret_('GEMINI_API_KEY');
-  if (!geminiKey || geminiKey.startsWith('請')) return fallback();
+  if (!geminiKey || geminiKey.startsWith('請')) return fallback('未設定 Gemini');
+  let reason = '無摘要';
 
   const prompt =
     '你是台大 NTU COOL 課程助理。請用「嚴格不超過 50 個繁體中文字（含標點）」講完這封通知的最重要重點。\n' +
     '規則：\n' +
     '1. 嚴禁寒暄、廢話、推測或編造，只講原文明確資訊。\n' +
     '2. 直接一句話講完核心（如時間/地點異動、需繳交/準備事項或成績更新）。\n\n' +
-    `主旨：${subject}\n內文：${(body || '').slice(0, 1800)}`;
+    `主旨：${subject}\n內文：${content.slice(0, 1800)}`;
 
-  const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+  const models = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'];
   for (const model of models) {
-    const url =
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=` +
-      encodeURIComponent(geminiKey);
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent';
     try {
       const res = UrlFetchApp.fetch(url, {
         method: 'post',
+        headers: { 'x-goog-api-key': geminiKey },
         contentType: 'application/json',
         payload: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
@@ -1567,27 +1580,29 @@ function summarizeWithGemini_(subject, body) {
       });
       const code = res.getResponseCode();
       if (code !== 200) {
-        Logger.log(`Gemini (${model}) 回應 ${code}：${res.getContentText().slice(0, 200)}`);
+        reason = 'Gemini HTTP ' + code;
+        Logger.log(model + ' ' + reason);
+        if (code === 401 || code === 403) break;
         continue;
       }
       const data = JSON.parse(res.getContentText());
-      const text =
-        data.candidates &&
-        data.candidates[0] &&
-        data.candidates[0].content &&
-        data.candidates[0].content.parts &&
-        data.candidates[0].content.parts[0] &&
-        data.candidates[0].content.parts[0].text;
-      if (text && text.trim()) {
-        const cleaned = text.replace(/\s+/g, ' ').trim();
-        const capped = cleaned.length > 55 ? cleaned.slice(0, 52) + '...' : cleaned;
-        return `🤖 ${capped}`;
-      }
+      const candidate = (data.candidates || [])[0];
+      const parts = candidate && candidate.content && candidate.content.parts;
+      const text = (Array.isArray(parts) ? parts : []).filter(p => p && !p.thought && p.text)
+        .map(p => p.text).join('').replace(/\s+/g, ' ').trim();
+      if (text && candidate.finishReason !== 'MAX_TOKENS') return '🤖 ' + lineText_(text, 50);
+      reason = '無完整摘要';
     } catch (err) {
-      Logger.log(`Gemini (${model}) 例外：${err}`);
+      reason = 'Gemini 連線或解析失敗';
     }
   }
-  return fallback();
+  return fallback(reason);
+}
+
+// 從 Apps Script 編輯器執行，僅以虛構資料驗證，不寄信、不發 LINE。
+function testGeminiSummary() {
+  const result = summarizeWithGemini_('課程異動', '同學好，明日課程取消，無須到校。');
+  Logger.log(result);
 }
 
 function fetchUpcomingFromIcs_(icsUrl) {

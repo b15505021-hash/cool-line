@@ -94,4 +94,20 @@ for (const list of [[],grades,noisy]) {
   }
 }
 assert.equal(gas.prepareLineMessage_({type:'text',text:huge}).text.length<=5000,true);
+const notice = '主題：明日測驗取消 同學好。您可以透過直接回覆此郵件';
+assert.match(gas.summarizeWithGemini_('測驗',notice),/未設定 Gemini.*測驗取消/);
+store.set('CFG_GEMINI_API_KEY','mock');
+status = 429;
+assert.match(gas.summarizeWithGemini_('測驗',notice),/HTTP 429/);
+gas.UrlFetchApp.fetch = (url,opts) => {
+  assert(!url.includes('mock'));
+  assert.equal(opts.headers['x-goog-api-key'],'mock');
+  return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({
+    candidates:[{content:{parts:[{thought:true,text:'skip'},{text:'明日'},{text:'測驗取消'}]}}]
+  })};
+};
+assert.equal(gas.summarizeWithGemini_('測驗',notice),'🤖 明日測驗取消');
 console.log('GAS OK');
+assert(gas.isCancelledNotice_('課程通知','主題：12/15 術科考試取消 同學好'));
+assert(!gas.isCancelledNotice_('考試不取消','12/15 如期進行'));
+assert(!gas.isCancelledNotice_('作業公告','12/15 截止。取消訂閱'));

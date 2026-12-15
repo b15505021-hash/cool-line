@@ -37,3 +37,7 @@
 - **分享包**　重建專案內 HTML 與 ZIP。限定白名單、核對 CONFIG、環境樣板與 SHA-256，移除瀏覽器權杖草稿。快速更新不呼叫 Secrets API，精靈遇既有倉庫停止安裝，CLI 保留已存在的 Secrets。變更既有密碼請至 GitHub 設定。檔案雜湊不等同來源簽章，檢查與建立 Secret 期間應避免同時修改。
 - **驗證**　python -m py_compile、python -m unittest discover -s tests（6 項）、node tests/gas.cjs、node tests/wizard.cjs、ZIP 解壓與白名單內容比對、git check-ignore、git diff --check 通過。模擬 LINE 429 後重試、併發、超長多語訊息、時間邊界、個別課程逾時、工作階段參數與分享包竄改。
 - **部署交接**　僅本機提交，未推送、部署、登入課程平台或傳送實際 LINE 訊息。請由 Antigravity 更新 GitHub 工作流與既有 GAS 部署，檢查授權、三個觸發器、LINE 配額、WeBWorK HTTPS 相容性及次日晨報實收。可參照 [LINE 訊息規格](https://developers.line.biz/en/reference/messaging-api/nojs)、[GAS 配額](https://developers.google.com/apps-script/guides/services/quotas) 和 [排程說明](https://developers.google.com/apps-script/guides/triggers/installable)。
+
+### 2026-12-15 Gemini 公告摘要補查
+- 截圖的 📌 是原文備援。12/13 兩次 Actions 執行環境的 GEMINI_API_KEY 皆空，無法藉此補入 GAS。線上部署為第 38 版，專案原始碼使用佔位字元，尚未確認當時 Script Properties 或 API 回應。本機以虛構公告測試 gemini-3.5-flash-lite 成功。
+- GAS 移除郵件回覆頁尾，整合多段模型輸出，忽略思考片段，改用 API 清單中的備援模型。失敗顯示原因與原文重點。取消公告不再推算 23:59 期限。已重建分享包，通過編譯、GAS、精靈及 ZIP 檢查。新版部署後可執行 testGeminiSummary，不發送 LINE。
