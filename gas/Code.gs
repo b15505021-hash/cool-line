@@ -1169,10 +1169,9 @@ function buildChecklistBubble_(tasks, filter, customTitle) {
       color: '#2563EB',
       height: 'sm',
       action: {
-        type: 'datetimepicker',
-        label: '📅 選日期新增待辦',
-        data: 'action=pick_date',
-        mode: 'datetime',
+        type: 'message',
+        label: '➕ 一句話新增待辦',
+        text: '新增待辦',
       },
     },
   ];
@@ -1482,19 +1481,34 @@ function getCategoryLabel_(category) {
 function parseManualTaskInput_(text) {
   const now = new Date();
   let dueMs = null, dueDisplay = '未指定時間', title = (text || '').trim();
-  const m = title.match(/^(?:(\d{4})[\/\-])?(\d{1,2})[\/\-](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?\s+(.+)$/);
+  // 支援 12/15、12-15、12月15日，時間支援半形/全形冒號、上午/下午/晚上，且時間與項目間不強制需要空白
+  const m = title.match(
+    /^(?:(\d{4})[\/\-年])?(\d{1,2})[\/\-月](\d{1,2})日?(?:\s*(上午|早上|中午|下午|晚上|凌晨)?\s*(\d{1,2})[:：](\d{2}))?\s*(.+)$/
+  );
   if (m) {
     let year = m[1] ? Number(m[1]) : now.getFullYear();
     const month = Number(m[2]) - 1;
     const day = Number(m[3]);
-    let dt = new Date(year, month, day, m[4] ? Number(m[4]) : 23, m[5] ? Number(m[5]) : 59, 0);
+    const period = m[4] || '';
+    let hour = m[5] !== undefined ? Number(m[5]) : 23;
+    const minute = m[6] !== undefined ? Number(m[6]) : 59;
+    if (m[5] !== undefined) {
+      if ((period === '下午' || period === '晚上') && hour >= 1 && hour < 12) {
+        hour += 12;
+      } else if (period === '中午' && hour >= 1 && hour < 11) {
+        hour += 12;
+      } else if (period === '凌晨' && hour === 12) {
+        hour = 0;
+      }
+    }
+    let dt = new Date(year, month, day, hour, minute, 0);
     // 若未指定年份且該日期已過去超過半年，自動視為明年（如 12 月輸入 1/5）
     if (!m[1] && now.getTime() - dt.getTime() > 180 * 86400 * 1000) {
-      dt = new Date(year + 1, month, day, m[4] ? Number(m[4]) : 23, m[5] ? Number(m[5]) : 59, 0);
+      dt = new Date(year + 1, month, day, hour, minute, 0);
     }
     dueMs = dt.getTime();
     dueDisplay = Utilities.formatDate(dt, 'Asia/Taipei', 'MM/dd (EEE) HH:mm');
-    title = m[6].trim();
+    title = m[7].trim();
   }
 
   let cat = null;
@@ -1921,8 +1935,37 @@ function loadTasks_() {
   if (!raw) return [];
   try {
     const list = JSON.parse(raw);
-    return Array.isArray(list) ? list.filter(t => t && typeof t.id === 'string' &&
-      (t.dueMs == null || Number.isFinite(t.dueMs) && Math.abs(t.dueMs) <= 8640000000000000)) : [];
+    if (!Array.isArray(list)) return [];
+    const expireCutoff = Date.now() - 3600 * 1000; // 過期超過 1 小時自動刪除
+    return list
+      .filter((t) => {
+        if (!t || typeof t.id !== 'string') return false;
+        if (t.dueMs == null) return true;
+        if (!Number.isFinite(t.dueMs) || Math.abs(t.dueMs) > 8640000000000000) return false;
+        return t.dueMs >= expireCutoff;
+      })
+      .map((t) => {
+        // 若舊手動項目截止停在 23:59 且標題開頭本身帶有時間（如 "10:20 計概期末考"），自動修正時間
+        if (t.id.startsWith('man_') && t.dueMs && typeof t.title === 'string') {
+          const hm = Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm');
+          const tm = t.title.match(/^(\d{1,2})[:：](\d{2})\s*(.+)$/);
+          if (hm === '23:59' && tm) {
+            const d = new Date(t.dueMs);
+            let h = Number(tm[1]);
+            const min = Number(tm[2]);
+            if (h >= 1 && h <= 6) h += 12; // 1:30 體育等課堂考試自動轉 13:30
+            if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+              const fixed = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, min, 0);
+              return Object.assign({}, t, {
+                title: tm[3].trim() || t.title,
+                dueMs: fixed.getTime(),
+                dueDisplay: Utilities.formatDate(fixed, 'Asia/Taipei', 'MM/dd (EEE) HH:mm'),
+              });
+            }
+          }
+        }
+        return t;
+      });
   } catch (e) { return []; }
 }
 
