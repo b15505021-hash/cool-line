@@ -507,6 +507,13 @@ function doPost(e) {
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
+    // 網頁一鍵 Debug 診斷端點（由 GAS 代查 LINE 官方 API，避開瀏覽器 CORS 限制，絕不回傳任何金鑰原文）
+    if (payload && payload.diagnose === 'cool-line') {
+      return ContentService.createTextOutput(
+        JSON.stringify(runDiagnosticCheck_(payload))
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
     // 接收來自 GitHub Actions / cloud_sync.py 的真實「未繳交清單」與金鑰同步
     if (payload.sync_source === 'canvas_api' && payload.sync_secret) {
       const props = PropertiesService.getScriptProperties();
@@ -649,6 +656,13 @@ function handleTextMessage_(event) {
     props.deleteProperty(PROP_PENDING_CAT_KEY);
     replyRaw_(event.replyToken, [
       { type: 'text', text: '已取消本次新增。', quickReply: buildQuickReplyBar_() },
+    ]);
+    return;
+  }
+
+  if (['debug', '診斷', '健檢', '檢查'].includes(lower)) {
+    replyRaw_(event.replyToken, [
+      { type: 'text', text: buildChatDiagnosticText_(), quickReply: buildQuickReplyBar_() },
     ]);
     return;
   }
@@ -2543,4 +2557,118 @@ function buildGradesRevealAllFlex_(grades) {
       },
     },
   };
+}
+
+function runDiagnosticCheck_(payload) {
+  const storedUserId = getSecret_('LINE_USER_ID');
+  const inputUserId = String((payload && payload.line_user_id) || '').trim();
+  const userId = inputUserId || storedUserId;
+  const inputToken = String((payload && payload.line_token) || '').trim();
+  const storedToken = getSecret_('LINE_CHANNEL_ACCESS_TOKEN');
+  const token = inputToken || storedToken;
+  const expectedWebhook = String((payload && payload.expected_webhook) || '').trim();
+
+  // 權限保護：若 GAS 已綁定 User ID，且外部傳入不同的 User ID，拒絕診斷
+  if (storedUserId && inputUserId && storedUserId !== inputUserId) {
+    return { ok: false, error: 'LINE User ID 與此 GAS 專案已綁定帳號不符。' };
+  }
+
+  const report = {
+    ok: true,
+    gas_version: COOL_LINE_VERSION,
+    has_stored_token: Boolean(storedToken),
+    has_stored_user_id: Boolean(storedUserId),
+    has_gemini_key: Boolean(getSecret_('GEMINI_API_KEY')),
+    has_github_sync: Boolean(getSecret_('GITHUB_REPO') && getSecret_('GITHUB_TOKEN')),
+    tasks_count: loadTasks_().length,
+    grades_count: loadGrades_().length,
+    line_bot: { ok: false, status: 0, name: '' },
+    line_webhook: { ok: false, status: 0, endpoint: '', active: false, matches_gas: false },
+    line_friend: { ok: false, status: 0, display_name: '' },
+    test_push: { attempted: false, ok: false, status: 0 },
+  };
+
+  if (token) {
+    const authHeaders = { Authorization: `Bearer ${token}` };
+    try {
+      const infoRes = UrlFetchApp.fetch('https://api.line.me/v2/bot/info', { headers: authHeaders, muteHttpExceptions: true });
+      report.line_bot.status = infoRes.getResponseCode();
+      if (report.line_bot.status === 200) {
+        const info = JSON.parse(infoRes.getContentText());
+        report.line_bot.ok = true;
+        report.line_bot.name = String(info.displayName || '');
+      }
+    } catch (err) {
+      report.line_bot.error = String(err).slice(0, 80);
+    }
+
+    try {
+      const whRes = UrlFetchApp.fetch('https://api.line.me/v2/bot/channel/webhook/endpoint', { headers: authHeaders, muteHttpExceptions: true });
+      report.line_webhook.status = whRes.getResponseCode();
+      if (report.line_webhook.status === 200) {
+        const wh = JSON.parse(whRes.getContentText());
+        report.line_webhook.endpoint = String(wh.endpoint || '');
+        report.line_webhook.active = Boolean(wh.active);
+        report.line_webhook.matches_gas = expectedWebhook ? report.line_webhook.endpoint === expectedWebhook : report.line_webhook.endpoint.indexOf('/exec') !== -1;
+        report.line_webhook.ok = report.line_webhook.active && report.line_webhook.matches_gas;
+      }
+    } catch (err) {
+      report.line_webhook.error = String(err).slice(0, 80);
+    }
+
+    if (userId) {
+      try {
+        const profRes = UrlFetchApp.fetch(`https://api.line.me/v2/bot/profile/${encodeURIComponent(userId)}`, { headers: authHeaders, muteHttpExceptions: true });
+        report.line_friend.status = profRes.getResponseCode();
+        if (report.line_friend.status === 200) {
+          const prof = JSON.parse(profRes.getContentText());
+          report.line_friend.ok = true;
+          report.line_friend.display_name = String(prof.displayName || '');
+        }
+      } catch (err) {
+        report.line_friend.error = String(err).slice(0, 80);
+      }
+    }
+
+    if (payload && payload.send_test && report.line_bot.ok && report.line_friend.ok && userId) {
+      report.test_push.attempted = true;
+      try {
+        const pushRes = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
+          method: 'post',
+          contentType: 'application/json',
+          headers: authHeaders,
+          payload: JSON.stringify({
+            to: userId,
+            messages: [{ type: 'text', text: '✅ COOL-LINE Debug 測試成功！您的 LINE 機器人已完全連通。' }],
+          }),
+          muteHttpExceptions: true,
+        });
+        report.test_push.status = pushRes.getResponseCode();
+        report.test_push.ok = report.test_push.status === 200;
+      } catch (err) {
+        report.test_push.error = String(err).slice(0, 80);
+      }
+    }
+  }
+  return report;
+}
+
+function buildChatDiagnosticText_() {
+  const rep = runDiagnosticCheck_({ diagnose: 'cool-line' });
+  const props = PropertiesService.getScriptProperties();
+  const lastSyncMs = Number(props.getProperty(PROP_LAST_CANVAS_SYNC) || 0);
+  const lastSyncStr = lastSyncMs > 0 ? Utilities.formatDate(new Date(lastSyncMs), 'Asia/Taipei', 'MM/dd HH:mm') : '尚未同步';
+  const mark = (ok) => (ok ? '✅' : '❌');
+
+  return [
+    '🩺 COOL-LINE 系統健康診斷',
+    '──────────────────',
+    `${mark(rep.line_bot.ok)} LINE Bot Token：${rep.line_bot.ok ? rep.line_bot.name : `失敗 (HTTP ${rep.line_bot.status})`}`,
+    `${mark(rep.line_webhook.active)} Webhook 開關：${rep.line_webhook.active ? '已開啟' : '未開啟（請到 LINE Developers 開啟 Use webhook）'}`,
+    `${mark(rep.line_friend.ok)} 好友綁定：${rep.line_friend.ok ? rep.line_friend.display_name : '找不到（請確認 User ID 並加好友）'}`,
+    `${mark(rep.has_gemini_key)} Gemini 摘要 Key：${rep.has_gemini_key ? '已設定' : '未設定（將使用原文截斷）'}`,
+    `${mark(rep.has_github_sync)} GitHub 遠端爬蟲：${rep.has_github_sync ? '已設定' : '未設定（無法用指令遠端觸發）'}`,
+    `🕒 最後雲端同步：${lastSyncStr}`,
+    `📋 待辦 ${rep.tasks_count} 項 ｜ 🏆 近 7 天成績 ${rep.grades_count} 筆`,
+  ].join('\n');
 }

@@ -623,9 +623,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <p>只要 4 個步驟・免寫程式・完全免費｜打造你專屬的台大 NTU COOL 死線警報 &amp; LINE 行事曆助理</p>
       </div>
       <div class="topbar-actions">
+        <button type="button" class="btn-ghost-light" onclick="toggleDebugBot(true)">🩺 LINE Debug 診斷</button>
         <button type="button" class="btn-ghost-light" onclick="toggleQuickUpdate(true)">🔄 老用戶一鍵更新</button>
-        <button type="button" class="btn-ghost-light" onclick="toggleFaq(true)">🆘 卡關了？常見問題急救箱</button>
-        <button type="button" class="btn-ghost-light" onclick="clearSavedDraft()">🧹 重設全部</button>
+        <button type="button" class="btn-ghost-light" onclick="toggleFaq(true)">🆘 常見問題</button>
+        <button type="button" class="btn-ghost-light" onclick="clearSavedDraft()">🧹 重設</button>
       </div>
     </div>
   </header>
@@ -1170,6 +1171,29 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- LINE 機器人一鍵 Debug 診斷 Modal -->
+  <div class="modal-backdrop" id="debugModal" onclick="if(event.target===this) toggleDebugBot(false)">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>🩺 LINE 機器人一鍵 Debug 診斷機器人</h3>
+        <button type="button" class="btn btn-outline" onclick="toggleDebugBot(false)" style="padding:6px 12px;">✕ 關閉</button>
+      </div>
+      <p style="margin:0 0 10px; font-size:13px; color:#475569;">
+        申請完 LINE 機器人但沒反應、已讀不回或測試失敗？貼上以下 3 欄按診斷，立刻揪出哪一步設錯！
+      </p>
+      <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:10px;">
+        <input type="text" id="dbgUserId" placeholder="LINE User ID（U 開頭 33 碼，在 Basic settings 最下方）" autocomplete="off" style="padding:9px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+        <input type="password" id="dbgLineToken" placeholder="LINE Channel access token（約 170 碼，在 Messaging API 最下方按 Issue）" autocomplete="off" style="padding:9px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+        <input type="text" id="dbgGasUrl" placeholder="GAS 網頁應用程式網址（https://script.google.com/macros/s/.../exec）" autocomplete="off" style="padding:9px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px;" />
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:8px;">
+        <button type="button" class="btn btn-primary" id="btnRunDebug" onclick="runLineDebugBot(false)">🔍 開始一鍵健檢</button>
+        <button type="button" class="btn btn-success" id="btnRunDebugPush" onclick="runLineDebugBot(true)">📨 健檢並發測試訊息到 LINE</button>
+      </div>
+      <div id="debugReportBox" class="log-box" style="margin-top:12px; max-height:260px; display:none; line-height:1.6;"></div>
+    </div>
+  </div>
+
   <!-- 內嵌乾淨開源專案白名單檔案（無任何個人機密） -->
   <script id="repo-files-data" type="application/json">__REPO_FILES_JSON__</script>
 
@@ -1210,6 +1234,144 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     function toggleFaq(open) {
       el('faqModal').classList.toggle('open', !!open);
+    }
+
+    function toggleDebugBot(open) {
+      if (open) {
+        if (val('lineUserId').trim() && !el('dbgUserId').value) el('dbgUserId').value = val('lineUserId').trim();
+        if (val('lineToken').trim() && !el('dbgLineToken').value) el('dbgLineToken').value = val('lineToken').trim();
+        if (val('gasUrl').trim() && !el('dbgGasUrl').value) el('dbgGasUrl').value = val('gasUrl').trim();
+      }
+      el('debugModal').classList.toggle('open', !!open);
+    }
+
+    async function runLineDebugBot(sendTest) {
+      const uid = (el('dbgUserId').value || '').trim();
+      const token = (el('dbgLineToken').value || '').trim();
+      const gasUrl = (el('dbgGasUrl').value || '').trim();
+      const box = el('debugReportBox');
+      const b1 = el('btnRunDebug'), b2 = el('btnRunDebugPush');
+      box.style.display = 'block';
+      box.innerHTML = '';
+      const dLog = (msg, cls = '') => {
+        const div = document.createElement('div');
+        if (cls) div.className = 'log-' + cls;
+        div.textContent = msg;
+        box.appendChild(div);
+        box.scrollTop = box.scrollHeight;
+      };
+
+      let localOk = true;
+      dLog('▶ [1/4] 檢查欄位格式...', 'info');
+      if (!uid) {
+        dLog('❌ 尚未填寫 LINE User ID。', 'err');
+        localOk = false;
+      } else if (uid.startsWith('@')) {
+        dLog('❌ 您貼到「@ 開頭的官方帳號 ID」了！請改貼 LINE Developers → Basic settings 最底下的「Your user ID」（U 開頭 33 碼）。', 'err');
+        localOk = false;
+      } else if (!/^U[0-9a-f]{32}$/i.test(uid)) {
+        dLog(`❌ LINE User ID 格式不符（目前 ${uid.length} 碼，應為 U 開頭 33 碼）。`, 'err');
+        localOk = false;
+      } else {
+        dLog('✅ LINE User ID 格式正確。', 'ok');
+      }
+
+      if (!token) {
+        dLog('❌ 尚未填寫 Channel access token。', 'err');
+        localOk = false;
+      } else if (token.length <= 40) {
+        dLog(`❌ 您貼錯成「Channel secret」（${token.length} 碼）了！請切到 LINE Developers → Messaging API 分頁最底下按 Issue，複製約 170 碼的長 Token。`, 'err');
+        localOk = false;
+      } else {
+        dLog(`✅ Channel access token 長度正常（${token.length} 碼）。`, 'ok');
+      }
+
+      if (!gasUrl) {
+        dLog('❌ 尚未填寫 GAS 網址。', 'err');
+        localOk = false;
+      } else if (gasUrl.endsWith('/dev')) {
+        dLog('❌ 您貼成測試網址 (/dev) 了！請按「部署 → 新增部署作業」並複製結尾為 /exec 的正式網址。', 'err');
+        localOk = false;
+      } else if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/.test(gasUrl)) {
+        dLog('❌ GAS 網址格式異常，應為 https://script.google.com/macros/s/.../exec。', 'err');
+        localOk = false;
+      } else {
+        dLog('✅ GAS 網址格式正確。', 'ok');
+      }
+
+      if (!localOk) {
+        dLog('💡 請先修正上述紅字項目後再按一次健檢！', 'warn');
+        return;
+      }
+
+      b1.disabled = b2.disabled = true;
+      dLog('▶ [2/4] 連線 GAS 並透過雲端實測 LINE 官方 API...', 'info');
+      try {
+        const res = await fetch(gasUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            diagnose: 'cool-line',
+            line_token: token,
+            line_user_id: uid,
+            expected_webhook: gasUrl,
+            send_test: !!sendTest
+          })
+        });
+        const rawText = await res.text();
+        let data = null;
+        try { data = JSON.parse(rawText); } catch (e) {}
+
+        if (!data || typeof data.ok === 'undefined') {
+          dLog('❌ GAS 沒有回傳 JSON 診斷結果！可能原因：', 'err');
+          dLog('   ① 部署 GAS 時「誰可以存取」沒選【所有人 (Anyone)】（被 Google 登入頁擋住）。', 'warn');
+          dLog('   ② 您部署的是舊版 Code.gs，請先按右上角「🔄 老用戶一鍵更新」複製最新版 Code.gs 覆蓋並部署新版本。', 'warn');
+          return;
+        }
+        if (!data.ok) {
+          dLog(`❌ 診斷被拒絕：${data.error || '未知原因'}`, 'err');
+          return;
+        }
+
+        dLog(`✅ GAS 連線正常（版本 ${data.gas_version}，權限設定正確）。`, 'ok');
+        dLog('▶ [3/4] 檢查 LINE Bot Token、Webhook 與好友狀態...', 'info');
+
+        if (data.line_bot.ok) {
+          dLog(`✅ LINE Token 有效！機器人名稱：${data.line_bot.name}`, 'ok');
+        } else {
+          dLog(`❌ LINE Token 驗證失敗（HTTP ${data.line_bot.status}）：Token 無效或已過期，請到 Messaging API 重新按 Issue 複製。`, 'err');
+        }
+
+        if (data.line_webhook.ok) {
+          dLog('✅ LINE Webhook 網址正確且「Use webhook」已開啟！', 'ok');
+        } else if (!data.line_webhook.endpoint) {
+          dLog('❌ LINE 後台尚未填入 Webhook URL！請到 Messaging API → Webhook URL 貼上您的 GAS /exec 網址並按 Update。', 'err');
+        } else if (!data.line_webhook.matches_gas) {
+          dLog(`❌ LINE Webhook 網址與目前 GAS 不符！目前設定為：${data.line_webhook.endpoint}`, 'err');
+        } else if (!data.line_webhook.active) {
+          dLog('❌ LINE 後台的「Use webhook」開關是關的！請到 Messaging API 把「Use webhook」撥成綠色開啟。', 'err');
+        }
+
+        if (data.line_friend.ok) {
+          dLog(`✅ 好友綁定成功！您的 LINE 名稱：${data.line_friend.display_name}`, 'ok');
+        } else {
+          dLog(`❌ 找不到您的帳號（HTTP ${data.line_friend.status}）：請確認您「已掃描 QR Code 加自己的機器人好友」，且沒封鎖它！`, 'err');
+        }
+
+        dLog('▶ [4/4] 最後提醒與測試結果...', 'info');
+        if (sendTest) {
+          if (data.test_push.ok) {
+            dLog('🎉 已成功發送測試訊息到您的 LINE！請打開手機查看！', 'ok');
+          } else {
+            dLog(`❌ 測試推播失敗（HTTP ${data.test_push.status}），請先修正上方紅字項目。`, 'err');
+          }
+        }
+        dLog('💡 若機器人回「罐頭自動訊息」：請到 LINE Official Account Manager → 回應設定 → 關閉「自動回應訊息」、開啟「Webhook」。', 'info');
+      } catch (err) {
+        dLog(`❌ 無法連上 GAS（${err.message || err}）：請確認 GAS 部署權限是否為「所有人 (Anyone)」。`, 'err');
+      } finally {
+        b1.disabled = b2.disabled = false;
+      }
     }
 
     function toggleQuickUpdate(open) {
