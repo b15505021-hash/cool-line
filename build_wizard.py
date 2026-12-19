@@ -706,31 +706,58 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <!-- STEP 1 -->
     <section class="card" id="step-1">
       <div class="card-header">
-        <span class="tag">步驟 1 / 4｜建立你的專屬 LINE 機器人（約 2 分鐘）</span>
-        <h2>跟著 3 個動作點，複製「兩組通行證」貼進下方</h2>
-        <p>這一步最容易填錯的是把 <code>Channel secret</code>（短的）當成 <code>Channel access token</code>（超長的），下方輸入框會即時幫你檢查！</p>
+        <span class="tag">步驟 1 / 4｜建立你的專屬 LINE 機器人（約 2 分鐘・請嚴格照 A → B 順序點！）</span>
+        <h2>先在【階段 A】建帳號，再進【階段 B】複製兩組通行證</h2>
+        <p>⚠️ <strong>請勿一開始就去 LINE Developers 建機器人</strong>（LINE 已改版規定必須先從官方帳號後台建立），照下面 A → B 順序點完全不會迷路！</p>
       </div>
 
-      <div class="btn-row">
-        <a class="btn btn-primary" href="https://manager.line.biz/" target="_blank" rel="noopener">1️⃣ 開啟 LINE 官方帳號後台 (manager.line.biz) ↗</a>
-        <a class="btn btn-accent" href="https://developers.line.biz/console/" target="_blank" rel="noopener">2️⃣ 開啟 LINE Developers 後台 ↗</a>
+      <div class="callout callout-info" style="margin-bottom:14px;">
+        <div style="font-weight:800; font-size:15px; margin-bottom:8px;">🅰️ 階段 A：建立官方帳號並開啟 Messaging API（先點這顆！）</div>
+        <div class="btn-row" style="margin:0 0 10px;">
+          <a class="btn btn-primary" href="https://manager.line.biz/" target="_blank" rel="noopener">1️⃣ 開啟 LINE 官方帳號後台 (manager.line.biz) ↗</a>
+        </div>
+        <ul class="guide-list" style="margin:0;">
+          <li class="guide-step">
+            <div class="guide-badge">1</div>
+            <div class="guide-body">
+              用 LINE 登入 → 點 <strong class="click">建立</strong>（建立一般官方帳號）→ 帳號名稱填好認的名字（如「<strong>我的 COOL 助理</strong>」）、業種隨便選「教育」或「個人」→ 建立後點「<strong>前往管理畫面</strong>」。
+            </div>
+          </li>
+          <li class="guide-step">
+            <div class="guide-badge">2</div>
+            <div class="guide-body">
+              右上角齒輪 <strong class="click">⚙️ 設定</strong> → 左側 <strong class="click">Messaging API</strong> → 按 <strong class="click">啟用 Messaging API</strong>（Provider 名稱隨便填，隱私權網址留白直接確定）。
+            </div>
+          </li>
+          <li class="guide-step">
+            <div class="guide-badge">3</div>
+            <div class="guide-body">
+              左側點 <strong class="click">回應設定</strong> → <strong>自動回應訊息</strong>設為「❌ 關閉」、<strong>Webhook</strong>設為「✅ 開啟」。
+            </div>
+          </li>
+        </ul>
+        <div style="margin-top:10px; padding:8px 12px; background:#fef2f2; border:1px solid #fca5a5; border-radius:8px; font-size:13px; color:#991b1b;">
+          🚫 <strong>防呆警告：</strong>官方帳號後台裡看到的 <code>Channel ID</code> 和 <code>Channel secret (32碼)</code> <strong>通通不要複製</strong>！那是給程式後端用的，本精靈不需要！做完上面 3 點就可以直接進階段 B。
+        </div>
       </div>
 
-      <ul class="guide-list">
-        <li class="guide-step">
-          <div class="guide-badge">1</div>
-          <div class="guide-body">
-            打開 <strong>1️⃣ LINE 官方帳號後台</strong> 用你的 LINE 登入 → 點 <strong class="click">建立</strong>（建立一般官方帳號）→ 帳號名稱隨便填（例如「我的 COOL 助理」）、公司／業種隨便選「教育」或「個人」→ 建立完成後點「前往管理畫面」。
-          </div>
-        </li>
-        <li class="guide-step">
-          <div class="guide-badge">2</div>
-          <div class="guide-body">
-            進到管理畫面後，點右上角齒輪 <strong class="click">⚙️ 設定</strong> → 左側選單點 <strong class="click">Messaging API</strong> → 按 <strong class="click">啟用 Messaging API</strong>（若問 Provider 名稱，填英文如 <code>ntu-cool</code>，隱私權網址留白直接確定）。<br />
-            接著點左側 <strong class="click">回應設定</strong>，照右邊小圖把這兩個開關調成一樣：
-          </div>
-        </li>
-      </ul>
+      <div class="callout" style="background:#f8fafc; border:1px solid #cbd5e1; margin-bottom:14px;">
+        <div style="font-weight:800; font-size:15px; margin-bottom:8px; color:#1e40af;">🅱️ 階段 B：到 LINE Developers 拿「User ID」＋「長 Token」並加好友</div>
+        <div class="btn-row" style="margin:0 0 10px;">
+          <a class="btn btn-accent" href="https://developers.line.biz/console/" target="_blank" rel="noopener">2️⃣ 階段 A 做完再點：開啟 LINE Developers 後台 ↗</a>
+        </div>
+        <ul class="guide-list" style="margin:0;">
+          <li class="guide-step">
+            <div class="guide-badge">4</div>
+            <div class="guide-body">
+              點進剛剛建立的 <strong>Provider</strong> → 點進剛剛取名的機器人（<strong class="danger-txt">若你以前建過別隻機器人，請核對名稱不要點錯隻！</strong>）：<br />
+              • <strong>Basic settings</strong> 分頁拉到<strong>最最底下</strong> → 複製 <strong class="copy">Your user ID</strong>（<code>U</code> 開頭共 33 碼）貼到下方欄位 ①。<br />
+              • 切到 <strong>Messaging API</strong> 分頁 → <strong class="danger-txt">立刻拿手機掃頁面上的 QR Code 加好友</strong>（核對手機顯示的名稱就是你剛建的這隻！）。<br />
+              • 同頁拉到<strong>最最底下</strong>，在 <strong>Channel access token (long-lived)</strong> 按 <strong class="click">Issue</strong> → 複製超長 170+ 碼貼到下方欄位 ②。
+            </div>
+          </li>
+        </ul>
+      </div>
 
       <div class="mockup-grid">
         <div class="mockup-box">
@@ -752,22 +779,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
           <div class="mock-row">
             <span><strong>Messaging API</strong> 最底部</span>
-            <span class="pill-code">點 Issue ➔ 超長 Token</span>
+            <span class="pill-code">點 Issue ➔ 170+ 碼長 Token</span>
           </div>
         </div>
       </div>
-
-      <ul class="guide-list">
-        <li class="guide-step">
-          <div class="guide-badge">3</div>
-          <div class="guide-body">
-            打開 <strong>2️⃣ LINE Developers 後台</strong> → 點進剛剛建立的 Provider 與 Channel：<br />
-            • 在 <strong>Basic settings</strong> 分頁拉到最最最底下 → 複製 <strong class="copy">Your user ID</strong>（<code>U</code> 開頭 33 碼）貼到下方欄位 ①。<br />
-            • 切到 <strong>Messaging API</strong> 分頁 → <strong class="danger-txt">立刻拿手機掃頁面上的 QR Code 加這個機器人為好友！</strong>（沒加好友會收不到訊息！）<br />
-            • 同頁拉到最底下，在 <strong>Channel access token (long-lived)</strong> 按 <strong class="click">Issue</strong> → 複製超長那一串貼到下方欄位 ②。
-          </div>
-        </li>
-      </ul>
 
       <div class="field">
         <label for="lineUserId">
@@ -886,7 +901,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <li class="guide-step">
           <div class="guide-badge">1</div>
           <div class="guide-body">
-            點上方藍色按鈕打開 Google Apps Script → 點左上角 <strong class="click">＋ 新專案</strong> → 在編輯區按 <code>Ctrl+A</code>（Mac 用 <code>Cmd+A</code>）全選刪掉原本的 <code>myFunction</code> → 按 <code>Ctrl+V</code>（<code>Cmd+V</code>）貼上 → 按 <code>Ctrl+S</code> 存檔。
+            點上方藍色按鈕打開 Google Apps Script → 點左上角 <strong class="click">＋ 新專案</strong> → 點一下程式碼空白區 → 按 <code>Ctrl+A</code>（Mac 用 <code>Cmd+A</code>）<strong>把原本的 <code>myFunction</code> 全部刪乾淨</strong> → 按 <code>Ctrl+V</code>（<code>Cmd+V</code>）貼上 → <strong class="danger-txt">務必按 <code>Ctrl+S</code>（<code>Cmd+S</code>）存檔</strong>（上方紅點消失才算存檔成功！沒存檔直接部署會失敗！）。
           </div>
         </li>
         <li class="guide-step">
@@ -941,6 +956,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <input type="url" id="gasUrl" placeholder="https://script.google.com/macros/s/AKfycb.../exec" oninput="validateGasUrl();" />
           <button type="button" class="btn btn-accent" id="btnTestGas" onclick="openGasHealthCheck()" style="white-space:nowrap;">🧪 測試網址</button>
           <button type="button" class="btn btn-outline" onclick="copyGasUrlForLine()" style="white-space:nowrap;">📋 複製去貼 LINE</button>
+          <button type="button" class="btn btn-success" onclick="toggleDebugBot(true); runLineDebugBot(true);" style="white-space:nowrap;">🩺 一鍵驗收 LINE 連通</button>
         </div>
         <div class="field-msg" id="gasUrlMsg"></div>
       </div>
