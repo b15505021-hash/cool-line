@@ -22,9 +22,18 @@ const gas = vm.createContext({
   Utilities: {
     newBlob: text => ({getBytes: () => Buffer.from(text)}),
     formatDate(d,tz,fmt) {
-      assert.equal(tz,'Asia/Taipei');
-      const s = new Date(+d + 28800000).toISOString();
-      return fmt === 'H' ? s.slice(11,13) : fmt === 'HH:mm' ? s.slice(11,16) : s.slice(0,10);
+      assert(tz === 'Asia/Taipei' || tz === 'UTC');
+      const offset = tz === 'UTC' ? 0 : 28800000;
+      const s = new Date(+d + offset).toISOString();
+      const ymd = s.slice(0,4) + s.slice(5,7) + s.slice(8,10);
+      const hms = s.slice(11,13) + s.slice(14,16) + s.slice(17,19);
+      if (fmt === "yyyyMMdd'T'HHmmss'Z'") return `${ymd}T${hms}Z`;
+      if (fmt === "yyyyMMdd'T'HHmmss") return `${ymd}T${hms}`;
+      if (fmt === 'yyyyMMdd') return ymd;
+      if (fmt === 'MM/dd HH:mm') return `${s.slice(5,7)}/${s.slice(8,10)} ${s.slice(11,16)}`;
+      if (fmt === 'HH:mm') return s.slice(11,16);
+      if (fmt === 'H') return s.slice(11,13);
+      return s.slice(0,10);
     }
   },
   Logger: {log() {}},
@@ -32,7 +41,7 @@ const gas = vm.createContext({
     requests.push(JSON.parse(opts.payload));
     return {getResponseCode: () => status};
   }},
-  ContentService: {MimeType:{JSON:'json'},createTextOutput: s => ({setMimeType: () => JSON.parse(s)})}
+  ContentService: {MimeType:{JSON:'json',ICAL:'ical'},createTextOutput: s => ({setMimeType: mt => mt === 'ical' ? s : JSON.parse(s)})}
 });
 vm.runInContext(fs.readFileSync('gas/Code.gs','utf8'),gas);
 const sent = 'COOL_LAST_MORNING_PUSH_DATE';
@@ -111,3 +120,23 @@ console.log('GAS OK');
 assert(gas.isCancelledNotice_('課程通知','主題：12/15 術科考試取消 同學好'));
 assert(!gas.isCancelledNotice_('考試不取消','12/15 如期進行'));
 assert(!gas.isCancelledNotice_('作業公告','12/15 截止。取消訂閱'));
+gas.saveTasks_([
+  {id:'ex1',title:'普化期末考',dueMs:Date.parse('2026-12-23T02:20:00Z'),category:'exam',dueDisplay:'12/23 10:20'},
+  {id:'hw1',title:'HW1',dueMs:Date.parse('2026-12-24T15:59:00Z'),category:'homework',dueDisplay:'12/24 23:59'}
+]);
+const examIcs = gas.buildTasksIcs_('exam');
+assert(examIcs.includes('BEGIN:VTIMEZONE') && examIcs.includes('TZID:Asia/Taipei'));
+assert(examIcs.includes('DTSTART;VALUE=DATE:20261222') && examIcs.includes('DTEND;VALUE=DATE:20261223'));
+assert(examIcs.includes('[⏰明日考試] 普化期末考 (明 10:20)'));
+assert(examIcs.includes('DTSTART;TZID=Asia/Taipei:20261223T102000'));
+assert(examIcs.includes('DTEND;TZID=Asia/Taipei:20261223T122000'));
+assert(examIcs.includes('SUMMARY:[⚡考試] 普化期末考'));
+assert(examIcs.includes('TRIGGER:-P1D') && examIcs.includes('TRIGGER:-PT2H'));
+assert(!examIcs.includes('HW1'));
+const hwIcs = gas.buildTasksIcs_('homework');
+assert(hwIcs.includes('DTSTART;VALUE=DATE:20261223') && hwIcs.includes('DTEND;VALUE=DATE:20261224'));
+assert(hwIcs.includes('[⏰明日截止] HW1 (明 23:59截)'));
+assert(hwIcs.includes('DTSTART;TZID=Asia/Taipei:20261224T225900'));
+assert(hwIcs.includes('DTEND;TZID=Asia/Taipei:20261224T235900'));
+assert(hwIcs.includes('TRIGGER:-PT23H') && hwIcs.includes('TRIGGER:-PT1H'));
+assert(!hwIcs.includes('普化期末考'));

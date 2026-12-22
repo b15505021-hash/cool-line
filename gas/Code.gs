@@ -432,6 +432,8 @@ function buildTasksIcs_(catFilter) {
 
   const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
   const fmtUtc = (ms) => Utilities.formatDate(new Date(ms), 'UTC', "yyyyMMdd'T'HHmmss'Z'");
+  const fmtLocal = (ms) => Utilities.formatDate(new Date(ms), 'Asia/Taipei', "yyyyMMdd'T'HHmmss");
+  const fmtDate = (ms) => Utilities.formatDate(new Date(ms), 'Asia/Taipei', 'yyyyMMdd');
   const nowUtc = fmtUtc(Date.now());
 
   const lines = [
@@ -446,27 +448,70 @@ function buildTasksIcs_(catFilter) {
     'X-WR-TIMEZONE:Asia/Taipei',
     'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
     'X-PUBLISHED-TTL:PT1H',
+    'BEGIN:VTIMEZONE',
+    'TZID:Asia/Taipei',
+    'BEGIN:STANDARD',
+    'TZOFFSETFROM:+0800',
+    'TZOFFSETTO:+0800',
+    'TZNAME:CST',
+    'DTSTART:19700101T000000',
+    'END:STANDARD',
+    'END:VTIMEZONE',
   ];
 
   for (const t of tasks) {
-    const endMs = Number(t.dueMs);
-    // 提前 1 天（24 小時）設為行程開始時間，讓 iPhone 鎖定畫面小工具提前一天就開始常駐顯示！
-    const startMs = endMs - 24 * 60 * 60 * 1000;
-    const prefix = t.category === 'exam' ? '⚡考試' : '📝作業';
-    const dueTimeOnly = Utilities.formatDate(new Date(endMs), 'Asia/Taipei', 'MM/dd HH:mm');
+    const dueMs = Number(t.dueMs);
+    const isExam = t.category === 'exam';
+    const dueTimeOnly = Utilities.formatDate(new Date(dueMs), 'Asia/Taipei', 'MM/dd HH:mm');
+    const timeOnly = Utilities.formatDate(new Date(dueMs), 'Asia/Taipei', 'HH:mm');
+    const dueDateStr = fmtDate(dueMs);
+    const prevDateStr = fmtDate(dueMs - 24 * 60 * 60 * 1000);
+    const link = t.url || 'https://cool.ntu.edu.tw';
+
+    // 1. 前一天全天提醒橫幅：只佔頂端全天列，不佔小時時間格，方便鎖定畫面／小工具提前一天常駐顯示
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${esc(t.id)}-pre1d@cool-line.ntu`,
+      `DTSTAMP:${nowUtc}`,
+      `DTSTART;VALUE=DATE:${prevDateStr}`,
+      `DTEND;VALUE=DATE:${dueDateStr}`,
+      'TRANSP:TRANSPARENT',
+      `SUMMARY:${esc(isExam ? `[⏰明日考試] ${t.title} (明 ${timeOnly})` : `[⏰明日截止] ${t.title} (明 ${timeOnly}截)`)}`,
+      `DESCRIPTION:${esc(isExam ? `明天 ${dueTimeOnly} 開考：${t.title}\n前往查看：${link}` : `明天 ${dueTimeOnly} 截止：${t.title}\n前往繳交：${link}`)}`,
+      `URL:${link}`,
+      'END:VEVENT'
+    );
+
+    // 2. 實際事件：考試以開考時間起算 2 小時；作業以截止前 1 小時至截止時間顯示
+    const startMs = isExam ? dueMs : dueMs - 60 * 60 * 1000;
+    const endMs = isExam ? dueMs + 2 * 60 * 60 * 1000 : dueMs;
+    const summary = isExam ? `[⚡考試] ${t.title}` : `[📝作業] ${t.title} (${dueTimeOnly}截)`;
+    const desc = isExam
+      ? `考試時間：${t.dueDisplay || dueTimeOnly}\n前往查看：${link}`
+      : `截止時間：${t.dueDisplay || dueTimeOnly}\n前往繳交：${link}`;
+    const alarm1Trigger = isExam ? '-P1D' : '-PT23H';
+    const alarm1Desc = isExam ? `明天考試提醒：${t.title}（${dueTimeOnly}）` : `明天截止提醒：${t.title}（${dueTimeOnly}）`;
+    const alarm2Trigger = isExam ? '-PT2H' : '-PT1H';
+    const alarm2Desc = isExam ? `2 小時後考試：${t.title}（${dueTimeOnly}）` : `2 小時後截止：${t.title}（${dueTimeOnly}）`;
+
     lines.push(
       'BEGIN:VEVENT',
       `UID:${esc(t.id)}@cool-line.ntu`,
       `DTSTAMP:${nowUtc}`,
-      `DTSTART:${fmtUtc(startMs)}`,
-      `DTEND:${fmtUtc(endMs)}`,
-      `SUMMARY:${esc(`[${prefix}] ${t.title} (${dueTimeOnly}截)`)}`,
-      `DESCRIPTION:${esc(`截止時間：${t.dueDisplay || ''}\n前往繳交：${t.url || 'https://cool.ntu.edu.tw'}`)}`,
-      `URL:${t.url || 'https://cool.ntu.edu.tw'}`,
+      `DTSTART;TZID=Asia/Taipei:${fmtLocal(startMs)}`,
+      `DTEND;TZID=Asia/Taipei:${fmtLocal(endMs)}`,
+      `SUMMARY:${esc(summary)}`,
+      `DESCRIPTION:${esc(desc)}`,
+      `URL:${link}`,
       'BEGIN:VALARM',
       'ACTION:DISPLAY',
-      'TRIGGER:-PT2H',
-      `DESCRIPTION:${esc(`2 小時後截止：${t.title}`)}`,
+      `TRIGGER:${alarm1Trigger}`,
+      `DESCRIPTION:${esc(alarm1Desc)}`,
+      'END:VALARM',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      `TRIGGER:${alarm2Trigger}`,
+      `DESCRIPTION:${esc(alarm2Desc)}`,
       'END:VALARM',
       'END:VEVENT'
     );
