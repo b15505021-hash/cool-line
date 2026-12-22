@@ -468,14 +468,13 @@ function buildTasksIcs_(catFilter) {
     const prevDateStr = fmtDate(dueMs - 24 * 60 * 60 * 1000);
     const link = t.url || 'https://cool.ntu.edu.tw';
 
-    // 1. 前一天全天提醒橫幅：只佔頂端全天列，不佔小時時間格，方便鎖定畫面／小工具提前一天常駐顯示
+    // 1. 前一天 00:00–23:59 提醒時段：iPhone 原生鎖定畫面小工具會略過全天事件 (VALUE=DATE)，必須設為有時段的行程才會常駐顯示
     lines.push(
       'BEGIN:VEVENT',
       `UID:${esc(t.id)}-pre1d@cool-line.ntu`,
       `DTSTAMP:${nowUtc}`,
-      `DTSTART;VALUE=DATE:${prevDateStr}`,
-      `DTEND;VALUE=DATE:${dueDateStr}`,
-      'TRANSP:TRANSPARENT',
+      `DTSTART;TZID=Asia/Taipei:${prevDateStr}T000000`,
+      `DTEND;TZID=Asia/Taipei:${prevDateStr}T235900`,
       `SUMMARY:${esc(isExam ? `[⏰明日考試] ${t.title} (明 ${timeOnly})` : `[⏰明日截止] ${t.title} (明 ${timeOnly}截)`)}`,
       `DESCRIPTION:${esc(isExam ? `明天 ${dueTimeOnly} 開考：${t.title}\n前往查看：${link}` : `明天 ${dueTimeOnly} 截止：${t.title}\n前往繳交：${link}`)}`,
       `URL:${link}`,

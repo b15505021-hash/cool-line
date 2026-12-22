@@ -126,7 +126,7 @@ gas.saveTasks_([
 ]);
 const examIcs = gas.buildTasksIcs_('exam');
 assert(examIcs.includes('BEGIN:VTIMEZONE') && examIcs.includes('TZID:Asia/Taipei'));
-assert(examIcs.includes('DTSTART;VALUE=DATE:20261222') && examIcs.includes('DTEND;VALUE=DATE:20261223'));
+assert(examIcs.includes('DTSTART;TZID=Asia/Taipei:20261222T000000') && examIcs.includes('DTEND;TZID=Asia/Taipei:20261222T235900'));
 assert(examIcs.includes('[⏰明日考試] 普化期末考 (明 10:20)'));
 assert(examIcs.includes('DTSTART;TZID=Asia/Taipei:20261223T102000'));
 assert(examIcs.includes('DTEND;TZID=Asia/Taipei:20261223T122000'));
@@ -134,7 +134,7 @@ assert(examIcs.includes('SUMMARY:[⚡考試] 普化期末考'));
 assert(examIcs.includes('TRIGGER:-P1D') && examIcs.includes('TRIGGER:-PT2H'));
 assert(!examIcs.includes('HW1'));
 const hwIcs = gas.buildTasksIcs_('homework');
-assert(hwIcs.includes('DTSTART;VALUE=DATE:20261223') && hwIcs.includes('DTEND;VALUE=DATE:20261224'));
+assert(hwIcs.includes('DTSTART;TZID=Asia/Taipei:20261223T000000') && hwIcs.includes('DTEND;TZID=Asia/Taipei:20261223T235900'));
 assert(hwIcs.includes('[⏰明日截止] HW1 (明 23:59截)'));
 assert(hwIcs.includes('DTSTART;TZID=Asia/Taipei:20261224T225900'));
 assert(hwIcs.includes('DTEND;TZID=Asia/Taipei:20261224T235900'));
