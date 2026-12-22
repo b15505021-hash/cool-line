@@ -446,8 +446,8 @@ function buildTasksIcs_(catFilter) {
     `X-APPLE-CALENDAR-COLOR:${calColor}`,
     `COLOR:${calColor}`,
     'X-WR-TIMEZONE:Asia/Taipei',
-    'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
-    'X-PUBLISHED-TTL:PT1H',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT15M',
+    'X-PUBLISHED-TTL:PT15M',
     'BEGIN:VTIMEZONE',
     'TZID:Asia/Taipei',
     'BEGIN:STANDARD',
@@ -468,14 +468,15 @@ function buildTasksIcs_(catFilter) {
     const prevDateStr = fmtDate(dueMs - 24 * 60 * 60 * 1000);
     const link = t.url || 'https://cool.ntu.edu.tw';
 
-    // 1. 前一天 00:00–23:59 提醒時段：iPhone 原生鎖定畫面小工具會略過全天事件 (VALUE=DATE)，必須設為有時段的行程才會常駐顯示
+    // 1. 前一天 23:55–23:59 提醒錨點：iOS 鎖定畫面「下一個行程」小工具只顯示「今天尚未開始 (DTSTART > 現在)」的行程，
+    //    設在 23:55 可讓前一天 00:00–23:55 整天都保持「今日即將到來」而常駐鎖定畫面，且不塗滿白天時間格
     lines.push(
       'BEGIN:VEVENT',
       `UID:${esc(t.id)}-pre1d@cool-line.ntu`,
       `DTSTAMP:${nowUtc}`,
-      `DTSTART;TZID=Asia/Taipei:${prevDateStr}T000000`,
+      `DTSTART;TZID=Asia/Taipei:${prevDateStr}T235500`,
       `DTEND;TZID=Asia/Taipei:${prevDateStr}T235900`,
-      `SUMMARY:${esc(isExam ? `[⏰明日考試] ${t.title} (明 ${timeOnly})` : `[⏰明日截止] ${t.title} (明 ${timeOnly}截)`)}`,
+      `SUMMARY:${esc(isExam ? `⚠️明${timeOnly}考｜${t.title}` : `⚠️明${timeOnly}截｜${t.title}`)}`,
       `DESCRIPTION:${esc(isExam ? `明天 ${dueTimeOnly} 開考：${t.title}\n前往查看：${link}` : `明天 ${dueTimeOnly} 截止：${t.title}\n前往繳交：${link}`)}`,
       `URL:${link}`,
       'END:VEVENT'
