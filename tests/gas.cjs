@@ -65,7 +65,9 @@ for (let i=0;i<2;i++) {
   assert.equal(response.last_morning_date,'2026-12-15');
 }
 assert.equal(requests.length,3);
-assert.match(requests[2].messages[0].text,/test/);
+assert.equal(requests[2].messages[0].type,'flex');
+assert.match(JSON.stringify(requests[2].messages[0]),/test/);
+assert.match(JSON.stringify(requests[2].messages[0]),/開考/);
 const huge = '中文字😀'.repeat(1000);
 const grades = [0,-604800000,-604800001,1,null].map((dt,i) => ({
   id:'g'+i,gradedMs:dt===null?null:now+dt,score:0,course:' ',title:null,grade:' ',
@@ -73,6 +75,16 @@ const grades = [0,-604800000,-604800001,1,null].map((dt,i) => ({
 }));
 gas.saveGrades_(grades);
 assert.equal(gas.loadGrades_().length,2);
+// Verify night deadline alert sends a Flex card with tomorrow's exam preview
+store.delete('COOL_LAST_NIGHT_PUSH_DATE');
+gas.saveTasks_([{id:'ex_tmr',title:'普化期末考',dueMs:now+86400000,category:'exam',dueDisplay:'12/16 08:05'}]);
+const beforeNight = requests.length;
+status = 200;
+gas.sendNightDeadlineAlert();
+assert.equal(requests.length, beforeNight + 1);
+assert.equal(requests[beforeNight].messages[0].type, 'flex');
+assert.match(JSON.stringify(requests[beforeNight].messages[0]), /明日預告/);
+assert.match(JSON.stringify(requests[beforeNight].messages[0]), /開考/);
 assert.throws(()=>gas.setCheckedProperty_(props,'tooLarge',huge));
 const noisy = Array.from({length:30},(_,i)=>({...grades[0],id:huge+i,course:huge,title:huge,
     detail:huge,type:' ',url:'https://example.org/'+huge,dueMs:now+500000,category:'exam'}));

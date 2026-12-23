@@ -250,36 +250,58 @@ function pushMorningBriefing_() {
   const greetIcon = hourNum >= 5 && hourNum < 11 ? '☀️' : hourNum >= 11 && hourNum < 18 ? '🌤️' : '🌙';
   const greetWord = hourNum >= 5 && hourNum < 11 ? '早安' : hourNum >= 11 && hourNum < 18 ? '午安' : '晚安';
 
-  let msgText = '';
-  const sections = [];
-  if (dueToday.length > 0) {
-    const hasExam = dueToday.some((t) => t.category === 'exam');
-    const header = hasExam
-      ? `❗❗❗ ${greetWord}緊急提醒：今天（${todayLabel}）有 ${dueToday.length} 項截止（含考試）❗❗❗`
-      : `${greetIcon} ${greetWord}！今天（${todayLabel}）有 ${dueToday.length} 項截止任務：`;
-    const lines = dueToday.map((t, idx) => {
-      const timeOnly = Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm');
-      return `${idx + 1}. [${getCategoryBadge_(t.category)}] ${t.title}\n   ⏰ 今日 ${timeOnly} 截止`;
+  let alerts = [];
+  for (const t of dueToday) {
+    const isExam = t.category === 'exam';
+    const timeOnly = Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm');
+    alerts.push({
+      category: isExam ? 'exam' : 'homework',
+      type: getCategoryBadge_(t.category),
+      title: t.title,
+      dueText: `今日 ${timeOnly} ${isExam ? '開考' : '截止'}`,
+      detail: isExam ? '🚨 今日有考試，請確認考場、時間與應考物品！' : '🔥 今日截止尚未繳交，請記得至 NTU COOL 確認繳交。',
     });
-    sections.push(`${header}\n${'─'.repeat(18)}\n${lines.join('\n\n')}`);
+  }
+  for (const t of dueInTwoDays) {
+    const isExam = t.category === 'exam';
+    const timeOnly = Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm');
+    alerts.push({
+      category: isExam ? 'exam' : 'homework',
+      type: `⏳ 2 天後・${getCategoryBadge_(t.category)}`,
+      title: t.title,
+      dueText: `${twoDaysLabel} ${timeOnly} ${isExam ? '開考' : '截止'}`,
+      detail: '距離死線只剩 2 天，提早安排時間準備！',
+    });
   }
 
-  if (dueInTwoDays.length > 0) {
-    const twoHeader = `⏰【截止前 2 天預告】${twoDaysLabel} 有 ${dueInTwoDays.length} 項任務截止：`;
-    const twoLines = dueInTwoDays.map((t, idx) => {
-      const timeOnly = Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm');
-      return `${idx + 1}. [${getCategoryBadge_(t.category)}] ${t.title}\n   ⏳ ${twoDaysLabel} ${timeOnly} 截止`;
-    });
-    sections.push(`${twoHeader}\n${'─'.repeat(18)}\n${twoLines.join('\n\n')}`);
-  }
-
-  if (sections.length === 0) {
-    msgText = `☀️ 早安！今天（${todayLabel}）與兩天後皆沒有截止的未繳交作業或考試，祝你今天順心！`;
+  let title = '';
+  let subtitle = '';
+  if (dueToday.length > 0 && dueToday.some((t) => t.category === 'exam')) {
+    title = `🚨 ${greetWord}緊急提醒（${todayLabel}）`;
+    subtitle = `今日有 ${dueToday.length} 項截止／考試${dueInTwoDays.length ? ` ＋ 2 天後 ${dueInTwoDays.length} 項預告` : ''}`;
+  } else if (dueToday.length > 0) {
+    title = `${greetIcon} ${greetWord}死線提醒（${todayLabel}）`;
+    subtitle = `今日有 ${dueToday.length} 項截止任務${dueInTwoDays.length ? ` ＋ 2 天後 ${dueInTwoDays.length} 項預告` : ''}`;
+  } else if (dueInTwoDays.length > 0) {
+    title = `⏰ ${greetWord}・2 天後預告（${twoDaysLabel}）`;
+    subtitle = `今日無截止，2 天後有 ${dueInTwoDays.length} 項待辦`;
   } else {
-    msgText = sections.join('\n\n');
+    alerts = [
+      {
+        category: 'calm',
+        type: '✅ 無緊急死線',
+        title: '今天與兩天後皆沒有未繳交的作業或考試',
+        dueText: '',
+        detail: '機器人持續為你監控 NTU COOL，祝你今天順心！',
+      },
+    ];
+    title = `${greetIcon} ${greetWord}報平安（${todayLabel}）`;
+    subtitle = '今日與兩天後皆無截止任務';
   }
 
-  if (!pushLineMessages_([{ type: 'text', text: msgText, quickReply: buildQuickReplyBar_() }])) {
+  const flex = buildAlertFlexMessage_(alerts, title, subtitle);
+  flex.quickReply = buildQuickReplyBar_();
+  if (!pushLineMessages_([flex])) {
     throw new Error('LINE 未接受晨報，保留重試。');
   }
   setCheckedProperty_(props, PROP_LAST_MORNING_DATE, todayStr);
@@ -352,13 +374,16 @@ const PROP_TRIGGERS_CHECKED = 'COOL_TRIGGERS_V3_CHECKED_MS';
 const PROP_LAST_NIGHT_DATE = 'COOL_LAST_NIGHT_PUSH_DATE';
 
 /**
- * 排程 3（每晚 22 點）：睡前最後搶救提醒（今日截止尚未繳交項目）
+ * 排程 3（每晚 22 點）：睡前最後搶救提醒 ＋ 明日考試／作業預告
  */
 function sendNightDeadlineAlert() {
   const tasks = loadTasks_();
   const now = new Date();
   const todayStr = Utilities.formatDate(now, 'Asia/Taipei', 'yyyy-MM-dd');
   const todayLabel = Utilities.formatDate(now, 'Asia/Taipei', 'MM/dd (EEE)');
+  const tomorrow = new Date(now.getTime() + 86400 * 1000);
+  const tomorrowStr = Utilities.formatDate(tomorrow, 'Asia/Taipei', 'yyyy-MM-dd');
+  const tomorrowLabel = Utilities.formatDate(tomorrow, 'Asia/Taipei', 'MM/dd (EEE)');
   const props = PropertiesService.getScriptProperties();
 
   if (props.getProperty(PROP_LAST_NIGHT_DATE) === todayStr) {
@@ -366,25 +391,64 @@ function sendNightDeadlineAlert() {
     return;
   }
 
-  const dueToday = sortTasks_(tasks).filter((t) => {
+  const sortedTasks = sortTasks_(tasks);
+  const dueToday = sortedTasks.filter((t) => {
     if (t.done || !t.dueMs) return false;
     return Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'yyyy-MM-dd') === todayStr && t.dueMs >= now.getTime();
   });
+  const dueTomorrow = sortedTasks.filter((t) => {
+    if (t.done || !t.dueMs) return false;
+    return Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'yyyy-MM-dd') === tomorrowStr;
+  });
 
-  if (dueToday.length === 0) {
-    Logger.log('今晚無尚未截止的今日任務，無須發送睡前搶救。');
+  if (dueToday.length === 0 && dueTomorrow.length === 0) {
+    Logger.log('今晚無尚未截止的今日任務，明日亦無預告項目，無須發送晚安提醒。');
     return;
   }
 
-  const alerts = dueToday.map((t) => ({
-    category: t.category === 'exam' ? 'exam' : 'homework',
-    type: getCategoryBadge_(t.category),
-    title: t.title,
-    dueText: Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm') + ' 截止',
-    detail: '🔥 今日死線即將到期，請盡快至 NTU COOL 確認繳交！',
-  }));
+  const alerts = [];
+  for (const t of dueToday) {
+    const isExam = t.category === 'exam';
+    const timeOnly = Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm');
+    alerts.push({
+      category: isExam ? 'exam' : 'homework',
+      type: `🔥 今晚搶救・${getCategoryBadge_(t.category)}`,
+      title: t.title,
+      dueText: `今日 ${timeOnly} ${isExam ? '開考' : '截止'}`,
+      detail: '🔥 今日死線即將到期，請盡快至 NTU COOL 確認繳交！',
+    });
+  }
+  for (const t of dueTomorrow) {
+    const isExam = t.category === 'exam';
+    const timeOnly = Utilities.formatDate(new Date(t.dueMs), 'Asia/Taipei', 'HH:mm');
+    alerts.push({
+      category: isExam ? 'exam' : 'homework',
+      type: `🌙 明日預告・${getCategoryBadge_(t.category)}`,
+      title: t.title,
+      dueText: `明日 ${timeOnly} ${isExam ? '開考' : '截止'}`,
+      detail: isExam
+        ? '⚡ 明天有考試！睡前請確認考場、時間與應考物品，早點休息！'
+        : '📝 明天有作業截止，記得提早預留時間完成並繳交。',
+    });
+  }
 
-  const flex = buildAlertFlexMessage_(alerts, `🔥 睡前搶救提醒（${todayLabel}）`);
+  let title = '';
+  let subtitle = '';
+  if (dueToday.length > 0 && dueTomorrow.length > 0) {
+    title = `🔥 睡前搶救 ＋ 明日預告（${todayLabel}）`;
+    subtitle = `今晚 ${dueToday.length} 項截止 ＋ 明日（${tomorrowLabel}）${dueTomorrow.length} 項預告`;
+  } else if (dueToday.length > 0) {
+    title = `🔥 睡前搶救提醒（${todayLabel}）`;
+    subtitle = `今晚尚有 ${dueToday.length} 項未繳交截止`;
+  } else {
+    const hasExamTomorrow = dueTomorrow.some((t) => t.category === 'exam');
+    title = hasExamTomorrow
+      ? `🌙 晚安考試預告（明日 ${tomorrowLabel}）`
+      : `🌙 晚安明日預告（明日 ${tomorrowLabel}）`;
+    subtitle = `明天共有 ${dueTomorrow.length} 項${hasExamTomorrow ? '待辦（含考試）' : '作業截止'}，提早準備早點睡！`;
+  }
+
+  const flex = buildAlertFlexMessage_(alerts, title, subtitle);
   flex.quickReply = buildQuickReplyBar_();
   if (pushLineMessages_([flex])) setCheckedProperty_(props, PROP_LAST_NIGHT_DATE, todayStr);
 }
@@ -1717,17 +1781,18 @@ function parseIcsDate_(val) {
     : new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 23), Number(m[5] || 59), Number(m[6] || 0));
 }
 
-function buildAlertFlexMessage_(alerts, customTitle) {
+function buildAlertFlexMessage_(alerts, customTitle, customSubtitle) {
   alerts = Array.isArray(alerts) ? alerts.filter(Boolean) : [];
   if (!alerts.length) alerts.push({ title: '目前沒有新通知' });
   const hasExam = alerts.some((item) => item.category === 'exam');
   const allGrades = alerts.every((item) => item.category === 'grade');
+  const allCalm = alerts.every((item) => item.category === 'calm');
 
   let theme = {
     headerBg: '#1E40AF',
     subColor: '#DBEAFE',
     cardBg: '#F8FAFC',
-    title: customTitle || '📢 NTU COOL 課程新動態',
+    title: customTitle ? lineText_(customTitle, 120) : '📢 NTU COOL 課程新動態',
     subtitle: `偵測到 ${alerts.length} 筆最新通知`,
     altPrefix: '📢 NTU COOL 新動態',
   };
@@ -1736,7 +1801,7 @@ function buildAlertFlexMessage_(alerts, customTitle) {
       headerBg: '#DC2626',
       subColor: '#FEE2E2',
       cardBg: '#FEF2F2',
-      title: customTitle || '🚨 緊急考試／測驗通知',
+      title: customTitle ? lineText_(customTitle, 120) : '🚨 緊急考試／測驗通知',
       subtitle: `偵測到 ${alerts.length} 筆新動態（含考試）`,
       altPrefix: '🚨 緊急考試通知',
     };
@@ -1745,15 +1810,33 @@ function buildAlertFlexMessage_(alerts, customTitle) {
       headerBg: '#0F766E',
       subColor: '#CCFBF1',
       cardBg: '#F0FDFA',
-      title: customTitle || '🏆 成績與批改通知',
+      title: customTitle ? lineText_(customTitle, 120) : '🏆 成績與批改通知',
       subtitle: `共 ${alerts.length} 筆成績／回饋更新`,
       altPrefix: '🏆 NTU COOL 成績通知',
     };
+  } else if (allCalm) {
+    theme = {
+      headerBg: '#0F766E',
+      subColor: '#CCFBF1',
+      cardBg: '#F0FDFA',
+      title: customTitle ? lineText_(customTitle, 120) : '☀️ COOL-LINE 報平安',
+      subtitle: '目前沒有緊急死線',
+      altPrefix: '☀️ COOL-LINE 報平安',
+    };
+  }
+  if (customSubtitle && String(customSubtitle).trim()) {
+    theme.subtitle = lineText_(customSubtitle, 120);
   }
 
   const cardBoxes = alerts.slice(0, 6).map((item, idx) => {
     const badgeColor =
-      item.category === 'exam' ? '#DC2626' : item.category === 'grade' ? '#0F766E' : item.category === 'homework' ? '#2563EB' : '#475569';
+      item.category === 'exam'
+        ? '#DC2626'
+        : item.category === 'grade' || item.category === 'calm'
+          ? '#0F766E'
+          : item.category === 'homework'
+            ? '#2563EB'
+            : '#475569';
     const cardContents = [
       {
         type: 'text',
@@ -1773,9 +1856,10 @@ function buildAlertFlexMessage_(alerts, customTitle) {
       },
     ];
     if (item.dueText) {
+      const duePrefix = item.category === 'exam' ? '⏰ 時間：' : '⏰ 期限：';
       cardContents.push({
         type: 'text',
-        text: `⏰ 期限：${lineText_(item.dueText, 60)}`,
+        text: `${duePrefix}${lineText_(item.dueText, 60)}`,
         size: 'xs',
         weight: 'bold',
         color: item.category === 'exam' ? '#B91C1C' : '#D97706',
@@ -1856,7 +1940,7 @@ function buildAlertFlexMessage_(alerts, customTitle) {
 
   return {
     type: 'flex',
-    altText: `${theme.altPrefix}（${alerts.length} 筆）`,
+    altText: customTitle ? lineText_(customTitle, 380) : `${theme.altPrefix}（${alerts.length} 筆）`,
     contents: bubble,
   };
 }
