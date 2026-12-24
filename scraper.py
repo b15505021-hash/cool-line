@@ -42,13 +42,41 @@ def _build_cool_headers() -> dict[str, str]:
     }
 
 
-def _cool_get_json(url: str, *, allow_disabled_tab: bool = False) -> Any:
-    """向 NTU COOL Canvas API 發送 GET 請求並解析 JSON。
+def _extract_next_link(resp: requests.Response) -> str | None:
+    """從 Canvas API 的 Link 標頭解析下一頁網址，並限制必須同網域以防洩漏 Cookie。"""
+    next_url: str | None = None
+    links = getattr(resp, "links", None)
+    if isinstance(links, dict):
+        next_entry = links.get("next")
+        if isinstance(next_entry, dict):
+            next_url = next_entry.get("url")
+    if not next_url:
+        link_header = resp.headers.get("Link") if getattr(resp, "headers", None) else None
+        if isinstance(link_header, str) and link_header:
+            for item in requests.utils.parse_header_links(link_header):
+                if item.get("rel") == "next" and item.get("url"):
+                    next_url = item["url"]
+                    break
+    if isinstance(next_url, str) and next_url.startswith(f"{config.COOL_BASE_URL}/"):
+        return next_url
+    return None
+
+
+def _cool_get_json(
+    url: str,
+    *,
+    allow_disabled_tab: bool = False,
+    paginate: bool = True,
+    max_pages: int = 10,
+) -> Any:
+    """向 NTU COOL Canvas API 發送 GET 請求並解析 JSON（支援 Link header 自動分頁）。
 
     Args:
         url: 完整 API URL。
         allow_disabled_tab: 若為 True，遇到單一課程停用功能頁籤造成的 403/404 時回傳空串列，
             但若回應明確顯示未登入（unauthenticated）或 HTTP 401，仍會拋出 SessionExpiredError。
+        paginate: 若為 True 且回應為 list，自動跟隨同網域 Link rel="next" 合併多頁結果。
+        max_pages: 最大抓取頁數上限，防止異常循環連結。
     """
     resp = requests.get(url, headers=_build_cool_headers(), timeout=REQUEST_TIMEOUT)
 
@@ -67,12 +95,42 @@ def _cool_get_json(url: str, *, allow_disabled_tab: bool = False) -> Any:
         return []
 
     resp.raise_for_status()
-    return resp.json()
+    data = resp.json()
+    if not paginate or not isinstance(data, list):
+        return data
+
+    results = list(data)
+    seen_urls = {url}
+    pages = 1
+    while pages < max_pages:
+        next_url = _extract_next_link(resp)
+        if not next_url or next_url in seen_urls:
+            break
+        seen_urls.add(next_url)
+        resp = requests.get(next_url, headers=_build_cool_headers(), timeout=REQUEST_TIMEOUT)
+        if resp.status_code == 401:
+            raise SessionExpiredError(f"NTU COOL 回傳 HTTP 401（Cookie 已失效）: {next_url}")
+        if resp.status_code == 403:
+            body_lower = resp.text.lower()
+            if not allow_disabled_tab or "unauthenticated" in body_lower or "login" in body_lower:
+                raise SessionExpiredError(f"NTU COOL 回傳 HTTP 403（權限不足或 Cookie 已失效）: {next_url}")
+            logger.debug("課程分頁端點可能被教師隱藏（HTTP 403），停止分頁：%s", next_url)
+            break
+        if resp.status_code == 404 and allow_disabled_tab:
+            logger.debug("課程分頁端點不存在或未開放（HTTP 404），停止分頁：%s", next_url)
+            break
+        resp.raise_for_status()
+        page_data = resp.json()
+        if not isinstance(page_data, list):
+            break
+        results.extend(page_data)
+        pages += 1
+    return results
 
 
 def fetch_active_courses() -> list[dict[str, Any]]:
     """取得目前學期進行中（active）的課程清單。"""
-    url = f"{config.COOL_API_BASE_URL}/courses?enrollment_state=active&per_page=50"
+    url = f"{config.COOL_API_BASE_URL}/courses?enrollment_state=active&per_page=100"
     data = _cool_get_json(url, allow_disabled_tab=False)
     if not isinstance(data, list):
         return []
@@ -148,6 +206,7 @@ def poll_canvas_api() -> list[dict[str, Any]]:
             f"{config.COOL_API_BASE_URL}/courses/{course_id}/files"
             "?sort=created_at&order=desc&per_page=5",
             allow_disabled_tab=True,
+            paginate=False,
         )
         if isinstance(files, list):
             for file_obj in files:

@@ -95,3 +95,41 @@ class SyncTests(unittest.TestCase):
             tasks = ww.fetch_unsubmitted_webwork_tasks()
             self.assertEqual(session.post.call_args.args[0], "http://example.org/course/")
             self.assertNotIn("private", tasks[0]["url"])
+
+    def test_canvas_pagination(self):
+        base = sync.config.COOL_BASE_URL
+        u1 = f"{base}/api/v1/courses/1/assignments?per_page=100"
+        u2 = f"{base}/api/v1/courses/1/assignments?page=2&per_page=100"
+        u3 = f"{base}/api/v1/courses/1/assignments?page=3&per_page=100"
+
+        def make_resp(items, next_url=None):
+            r = Mock(status_code=200)
+            r.links = {"next": {"url": next_url}} if next_url else {}
+            r.headers = {"Link": f'<{next_url}>; rel="next"'} if next_url else {}
+            r.json.return_value = items
+            return r
+
+        with (patch.object(sync.scraper, "_build_cool_headers", return_value={}),
+              patch.object(sync.scraper.requests, "get") as get):
+            # 1. Merges multiple same-origin pages
+            get.side_effect = [make_resp([{"id": 1}], u2), make_resp([{"id": 2}], None)]
+            self.assertEqual(sync.scraper._cool_get_json(u1), [{"id": 1}, {"id": 2}])
+            self.assertEqual(get.call_count, 2)
+
+            # 2. Refuses external-origin next link
+            get.reset_mock()
+            get.side_effect = [make_resp([{"id": 1}], "https://evil.example/api?page=2")]
+            self.assertEqual(sync.scraper._cool_get_json(u1), [{"id": 1}])
+            self.assertEqual(get.call_count, 1)
+
+            # 3. paginate=False stops after page 1
+            get.reset_mock()
+            get.side_effect = [make_resp([{"id": 1}], u2)]
+            self.assertEqual(sync.scraper._cool_get_json(u1, paginate=False), [{"id": 1}])
+            self.assertEqual(get.call_count, 1)
+
+            # 4. max_pages caps endless pagination
+            get.reset_mock()
+            get.side_effect = [make_resp([{"id": 1}], u2), make_resp([{"id": 2}], u3)]
+            self.assertEqual(sync.scraper._cool_get_json(u1, max_pages=2), [{"id": 1}, {"id": 2}])
+            self.assertEqual(get.call_count, 2)

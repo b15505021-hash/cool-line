@@ -142,7 +142,7 @@ def fetch_unsubmitted_tasks() -> tuple[list[dict[str, Any]], list[dict[str, Any]
 
         # 1. 抓取作業並直接帶入個人繳交狀態 (include[]=submission)
         assignments = scraper._cool_get_json(
-            f"{config.COOL_API_BASE_URL}/courses/{cid}/assignments?include[]=submission&per_page=50",
+            f"{config.COOL_API_BASE_URL}/courses/{cid}/assignments?include[]=submission&per_page=100",
             allow_disabled_tab=True,
         )
         if isinstance(assignments, list):
@@ -182,7 +182,7 @@ def fetch_unsubmitted_tasks() -> tuple[list[dict[str, Any]], list[dict[str, Any]
 
         # 2. 抓取線上測驗（排除已繳交、排除重複項目、排除問卷／參訪報名表）
         quizzes = scraper._cool_get_json(
-            f"{config.COOL_API_BASE_URL}/courses/{cid}/quizzes?per_page=30",
+            f"{config.COOL_API_BASE_URL}/courses/{cid}/quizzes?per_page=100",
             allow_disabled_tab=True,
         )
         if isinstance(quizzes, list):
@@ -259,7 +259,7 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
         cname = (course.get("name") or f"課程 {cid}")
         short_cname = cname.split(" ")[0][:14]
         assignments = scraper._cool_get_json(
-            f"{config.COOL_API_BASE_URL}/courses/{cid}/assignments?include[]=submission&include[]=score_statistics&per_page=50",
+            f"{config.COOL_API_BASE_URL}/courses/{cid}/assignments?include[]=submission&include[]=score_statistics&per_page=100",
             allow_disabled_tab=True,
         )
         if not isinstance(assignments, list):
