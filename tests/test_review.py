@@ -43,14 +43,24 @@ class SyncTests(unittest.TestCase):
         rows = ""
         for i, offset in enumerate([-604800001, -604800000, 0, 1]):
             dt = (self.now + timedelta(milliseconds=offset)).isoformat()
-            rows += (f'<tr><th>{i}</th><td>0/20</td><td><time class="submissionTimeChart--dueDate" '
+            rows += (f'<tr><th>g{i}</th><td>0/20</td><td><time class="submissionTimeChart--gradedDate" '
                      f'datetime="{dt}"></time></td></tr>')
+        # Row with only dueDate (no gradedDate) and row with NO <time> tag (scanned exam)
+        old_due = (self.now - timedelta(days=14)).isoformat()
+        rows += (f'<tr><th>hw_old_due</th><td>18/20</td><td><time class="submissionTimeChart--dueDate" '
+                 f'datetime="{old_due}"></time></td></tr>')
+        rows += '<tr><th>paper_exam</th><td>85/100</td><td></td></tr>'
         session = Mock()
         session.get.side_effect = [gs.requests.Timeout(), Mock(text=(
             '<table id="assignments-student-table"><tbody>' + rows + '</tbody></table>'))]
         with patch.object(gs, "_login_session", return_value=(session, courses.select("a"))):
             grades = gs.fetch_recent_gradescope_grades(now=self.now)
-        self.assertEqual([g["title"] for g in grades], ["2", "1"])
+        by_title = {g["title"]: g for g in grades}
+        self.assertEqual(sorted(by_title.keys()), ["g1", "g2", "hw_old_due", "paper_exam"])
+        self.assertIsNone(by_title["paper_exam"]["gradedMs"])
+        self.assertIsNone(by_title["hw_old_due"]["gradedMs"])
+        self.assertIsNotNone(by_title["hw_old_due"]["estimatedMs"])
+        self.assertIsNotNone(by_title["g2"]["gradedMs"])
 
     def test_gas_ack(self):
         with (patch.dict(os.environ, GAS_WEBHOOK_URL="https://script.google.com/macros/s/test/exec",

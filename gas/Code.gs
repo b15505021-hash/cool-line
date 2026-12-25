@@ -25,6 +25,7 @@ const CONFIG = {
 const PROP_NOTIFIED_KEY = 'COOL_NOTIFIED_IDS';
 const PROP_TASKS_KEY = 'COOL_TASKS_LIST';
 const PROP_GRADES_KEY = 'COOL_GRADES_LIST';
+const PROP_GS_SEEN_GRADES_KEY = 'COOL_GS_SEEN_GRADES';
 const PROP_PENDING_DATE_KEY = 'COOL_PENDING_PICKED_DATE';
 const PROP_PENDING_CAT_KEY = 'COOL_PENDING_PICKED_CAT';
 const PROP_LAST_CANVAS_SYNC = 'COOL_LAST_CANVAS_SYNC_MS';
@@ -84,7 +85,7 @@ function checkCoolUpdates() {
   const newNotifiedIds = [];
 
   const label = getOrCreateLabel_(CONFIG.GMAIL_LABEL_NAME);
-  const query = `from:ntu-cool@cool.ntu.edu.tw -label:"${CONFIG.GMAIL_LABEL_NAME}" newer_than:7d`;
+  const query = `(from:ntu-cool@cool.ntu.edu.tw OR from:gradescope.com) -label:"${CONFIG.GMAIL_LABEL_NAME}" newer_than:7d`;
   const threads = GmailApp.search(query, 0, 15);
 
   for (const thread of threads) {
@@ -95,11 +96,20 @@ function checkCoolUpdates() {
       const uid = `mail_${msg.getId()}`;
       if (notifiedIds.has(uid)) continue;
 
-      const rawSubject = msg.getSubject() || 'NTU COOL 通知信';
+      const fromAddr = (msg.getFrom() || '').toLowerCase();
+      const isGradescopeMail = fromAddr.includes('gradescope.com');
+      const rawSubject = msg.getSubject() || (isGradescopeMail ? 'Gradescope 通知信' : 'NTU COOL 通知信');
       const cleanTitle = shortenTitle_(rawSubject);
       const plainBody = extractCleanBody_(msg);
       const cancelled = isCancelledNotice_(rawSubject, plainBody);
       const category = classifyCategory_(rawSubject, plainBody);
+
+      // Gradescope 僅處理出分／重改通知信，忽略繳交確認收據等雜訊
+      if (isGradescopeMail && category !== 'grade') {
+        newNotifiedIds.push(uid);
+        threadHasAlert = true;
+        continue;
+      }
 
       // 講義／檔案上傳通知信不推播，直接標記已處理避免重複掃描
       if (category === 'file') {
@@ -655,8 +665,9 @@ function doPost(e) {
           setCheckedProperty_(props, PROP_LAST_CANVAS_SYNC, String(Date.now()));
         }
 
+        let newGradeIds = [];
         if (Array.isArray(payload.grades)) {
-          saveGrades_(payload.grades);
+          newGradeIds = mergeAndSaveGrades_(payload.grades).newIds;
         }
 
         // 排程延遲或每日觸發器失效時，也經由同一把鎖檢查並補發。
@@ -673,6 +684,7 @@ function doPost(e) {
           morning_busy: morningBusy,
           last_morning_date: props.getProperty(PROP_LAST_MORNING_DATE) || '',
           last_weekly_date: props.getProperty(PROP_LAST_WEEKLY_DATE) || '',
+          new_grade_ids: newGradeIds.join(','),
         };
         return ContentService.createTextOutput(JSON.stringify(stateResp)).setMimeType(
           ContentService.MimeType.JSON
@@ -1535,8 +1547,8 @@ function classifyCategory_(subject, body) {
   const head = (body || '').slice(0, 260).toLowerCase();
   // 成績出爐／批改回饋專屬分類（單獨推播通知，絕不觸發紅色考試警報或塞進待辦清單）
   if (
-    /(已發佈的提交項目|最終分數|分數已更改|成績|graded|grade\s*posted|submission\s*posted)/.test(subj) ||
-    /(released\s+grade\s+changes|new\s+comments\s+for|your\s+submission\s+has\s+been\s+graded|已批改|成績已公佈)/.test(head)
+    /(已發佈的提交項目|最終分數|分數已更改|成績|成績已發布|分數已發布|graded|grade\s*posted|submission\s*posted|grades?\s*(have\s+been\s+)?published|regrade\s+request)/.test(subj) ||
+    /(released\s+grade\s+changes|new\s+comments\s+for|your\s+submission\s+has\s+been\s+graded|grades?\s+(for|have\s+been)\s+published|your\s+regrade\s+request|view\s+your\s+grade|已批改|成績已公佈)/.test(head)
   ) {
     return 'grade';
   }
@@ -2171,6 +2183,72 @@ function saveGrades_(grades) {
     json = JSON.stringify(arr);
   }
   PropertiesService.getScriptProperties().setProperty(PROP_GRADES_KEY, json);
+}
+
+function mergeAndSaveGrades_(incomingGrades) {
+  const props = PropertiesService.getScriptProperties();
+  let seen = {};
+  try {
+    const raw = props.getProperty(PROP_GS_SEEN_GRADES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) seen = parsed;
+    }
+  } catch (e) {
+    seen = {};
+  }
+
+  const isBootstrap = Object.keys(seen).length === 0;
+  const now = Date.now();
+  const bootstrapCutoff = now - 30 * 86400000;
+  const newIds = [];
+  const resolved = [];
+
+  for (const g of Array.isArray(incomingGrades) ? incomingGrades : []) {
+    if (!g || !g.id || typeof g.id !== 'string') continue;
+    const sig = `${g.score}/${g.pts}/${g.grade || ''}`;
+    if (Number.isFinite(g.gradedMs)) {
+      if (!seen[g.id] || seen[g.id].sig !== sig) {
+        seen[g.id] = { ms: g.gradedMs, sig: sig };
+        if (!isBootstrap) newIds.push(g.id);
+      }
+      resolved.push(g);
+    } else {
+      const prev = seen[g.id];
+      let assignedMs;
+      if (!prev || prev.sig !== sig) {
+        if (isBootstrap && Number.isFinite(g.estimatedMs) && g.estimatedMs < bootstrapCutoff) {
+          assignedMs = g.estimatedMs;
+        } else {
+          assignedMs = now;
+          newIds.push(g.id);
+        }
+        seen[g.id] = { ms: assignedMs, sig: sig };
+      } else {
+        assignedMs = prev.ms;
+      }
+      const gradedDisplay = Utilities.formatDate(new Date(assignedMs), 'Asia/Taipei', 'MM/dd (EEE)') + '（出分偵測）';
+      resolved.push(Object.assign({}, g, { gradedMs: assignedMs, gradedDisplay: gradedDisplay }));
+    }
+  }
+
+  // Trim oldest entries so PROP_GS_SEEN_GRADES_KEY stays within SAFE_PROP_BYTES
+  const entries = Object.entries(seen).sort((a, b) => Number((b[1] && b[1].ms) || 0) - Number((a[1] && a[1].ms) || 0));
+  const trimmed = {};
+  for (const [k, v] of entries) {
+    trimmed[k] = v;
+    if (Utilities.newBlob(JSON.stringify(trimmed)).getBytes().length > SAFE_PROP_BYTES) {
+      delete trimmed[k];
+      break;
+    }
+  }
+  const seenJson = JSON.stringify(trimmed);
+  if (Utilities.newBlob(seenJson).getBytes().length <= SAFE_PROP_BYTES) {
+    props.setProperty(PROP_GS_SEEN_GRADES_KEY, seenJson);
+  }
+
+  saveGrades_(resolved);
+  return { newIds: newIds };
 }
 
 function isScore_(v) {

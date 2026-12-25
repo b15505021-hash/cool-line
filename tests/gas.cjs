@@ -152,3 +152,18 @@ assert(hwIcs.includes('DTSTART;TZID=Asia/Taipei:20261224T225900'));
 assert(hwIcs.includes('DTEND;TZID=Asia/Taipei:20261224T235900'));
 assert(hwIcs.includes('TRIGGER:-PT23H') && hwIcs.includes('TRIGGER:-PT1H'));
 assert(!hwIcs.includes('普化期末考'));
+// Verify Gradescope first-seen grade tracking & email classification
+assert.equal(gas.classifyCategory_('Grades published for Calculus2', ''), 'grade');
+store.delete('COOL_GS_SEEN_GRADES');
+const oldEst = now - 40 * 86400000;
+const gsRes1 = gas.mergeAndSaveGrades_([
+  { id: 'gsg_old', score: 18, pts: 20, gradedMs: null, estimatedMs: oldEst },
+  { id: 'gsg_new', score: 85, pts: 100, gradedMs: null, estimatedMs: null },
+]);
+assert.deepEqual(gsRes1.newIds, ['gsg_new']);
+assert.deepEqual(gas.loadGrades_().map(g => g.id), ['gsg_new']);
+const gsRes2 = gas.mergeAndSaveGrades_([
+  { id: 'gsg_old', score: 18, pts: 20, gradedMs: null, estimatedMs: oldEst },
+  { id: 'gsg_new', score: 90, pts: 100, gradedMs: null, estimatedMs: null },
+]);
+assert.deepEqual(gsRes2.newIds, ['gsg_new']);

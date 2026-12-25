@@ -243,22 +243,31 @@ def fetch_recent_gradescope_grades(days: float = 7, limit: int = 15, *, now: dat
                     else course_url
                 )
 
-                # 列表未提供評分時間時，明示以截止／開放時間估算，不能把未來日期當成已出分時間。
-                dt = None
-                for selector, label in (("time.submissionTimeChart--gradedDate", "評分"),
-                                        ("time.submissionTimeChart--dueDate", "截止估算"),
-                                        ("time.submissionTimeChart--releaseDate", "開放估算")):
-                    el = row.select_one(selector)
-                    dt = _parse_gs_due(el.get("datetime") if el else None)
-                    if dt is not None:
-                        break
-                if dt is None:
-                    continue
-                dt_tp = dt.astimezone(config.TAIPEI_TZ)
-                graded_ms = int(dt_tp.timestamp() * 1000)
-                if not cutoff_ms <= graded_ms <= now_ms:
-                    continue
-                graded_display = dt_tp.strftime("%m/%d (%a)") + f"（{label}）"
+                # 優先使用明確評分時間；紙本掃描考卷或無評分時間的作業則保留 gradedMs=None，
+                # 交由 GAS 以「首次偵測時間」記錄，避免被截止日 >7 天或無 <time> 標籤誤殺。
+                graded_el = row.select_one("time.submissionTimeChart--gradedDate")
+                graded_dt = _parse_gs_due(graded_el.get("datetime") if graded_el else None)
+                estimated_ms: int | None = None
+                if graded_dt is not None:
+                    dt_tp = graded_dt.astimezone(config.TAIPEI_TZ)
+                    graded_ms: int | None = int(dt_tp.timestamp() * 1000)
+                    if not cutoff_ms <= graded_ms <= now_ms:
+                        continue
+                    graded_display = dt_tp.strftime("%m/%d (%a)") + "（評分）"
+                else:
+                    graded_ms = None
+                    graded_display = "Gradescope 已出分"
+                    for selector in (
+                        "time.submissionTimeChart--dueDate",
+                        "time.submissionTimeChart--releaseDate",
+                    ):
+                        el = row.select_one(selector)
+                        est_dt = _parse_gs_due(el.get("datetime") if el else None)
+                        if est_dt is not None:
+                            est_ms = int(est_dt.astimezone(config.TAIPEI_TZ).timestamp() * 1000)
+                            if est_ms <= now_ms:
+                                estimated_ms = est_ms
+                                break
 
                 slug = hashlib.md5(f"{cid}:{raw_title}".encode("utf-8")).hexdigest()[:10]
                 gid = f"gsg_{cid}_{slug}"
@@ -278,6 +287,7 @@ def fetch_recent_gradescope_grades(days: float = 7, limit: int = 15, *, now: dat
                         "pts": pts_val,
                         "grade": None,
                         "gradedMs": graded_ms,
+                        "estimatedMs": estimated_ms,
                         "gradedDisplay": graded_display,
                         "due_at": None,
                         "url": line_service.to_external_browser_url(item_url),
@@ -286,7 +296,10 @@ def fetch_recent_gradescope_grades(days: float = 7, limit: int = 15, *, now: dat
                     }
                 )
 
-        grades.sort(key=lambda x: x["gradedMs"], reverse=True)
+        grades.sort(
+            key=lambda x: x["gradedMs"] if x["gradedMs"] is not None else (x.get("estimatedMs") or now_ms),
+            reverse=True,
+        )
         logger.info("Gradescope 共偵測到 %d 筆已出分成績。", len(grades))
         return grades[:limit]
     except Exception as exc:

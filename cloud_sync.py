@@ -315,8 +315,9 @@ def fetch_recent_graded_submissions(hours: int = 36, limit: int = 25) -> list[di
             )
 
     if gradescope_scraper is not None:
+        now_ms = int(now.timestamp() * 1000)
         for gs_g in gradescope_scraper.fetch_recent_gradescope_grades(days=hours / 24, limit=limit, now=now):
-            gs_g["_graded_ts"] = gs_g.get("gradedMs", 0) / 1000.0
+            gs_g["_graded_ts"] = (gs_g.get("gradedMs") or gs_g.get("estimatedMs") or now_ms) / 1000.0
             graded_items.append(gs_g)
 
     graded_items.sort(key=lambda x: x["_graded_ts"], reverse=True)
@@ -382,11 +383,12 @@ def sync_to_gas_webhook(
                 "pts": g["pts"],
                 "grade": g["grade"],
                 "gradedMs": g.get("gradedMs"),
+                "estimatedMs": g.get("estimatedMs"),
                 "gradedDisplay": g["gradedDisplay"],
                 "url": g["url"],
                 "stats": g["stats"],
             }
-            for g in grades[:25]
+            for g in grades[:30]
         ]
 
     resp = requests.post(gas_url, json=payload, timeout=20, allow_redirects=True)
@@ -411,12 +413,13 @@ def main() -> int:
     try:
         sync_mode = os.getenv("SYNC_MODE", "all").strip().lower()
         if sync_mode == "grades":
-            graded_items = fetch_recent_graded_submissions(hours=24 * 7, limit=20)
-            logger.info("成績模式：共抓到 %d 筆近 7 天已批改成績。", len(graded_items))
-            sync_to_gas_webhook(None, grades=graded_items)
+            graded_items = fetch_recent_graded_submissions(hours=24 * 7, limit=25)
+            logger.info("成績模式：共抓到 %d 筆已批改成績（含 Gradescope）。", len(graded_items))
+            sync_state = sync_to_gas_webhook(None, grades=graded_items)
             if config.LINE_CHANNEL_ACCESS_TOKEN and config.LINE_USER_ID:
                 if graded_items:
-                    latest = graded_items[0]
+                    new_ids = {s for s in sync_state.get("new_grade_ids", "").split(",") if s}
+                    latest = next((g for g in graded_items if g["id"] in new_ids), graded_items[0])
                     # 推播最新一筆「防窺模式」卡片（或附統計），點擊即可免費 Reply 揭曉
                     line_service.push_grade_blind_flex(
                         {
